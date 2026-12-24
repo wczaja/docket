@@ -6,11 +6,14 @@ addresses, phone numbers, account numbers before classifier sees the trace."
 
 import copy
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from docket.agent.subagents.clusterer import cluster_per_mode
 from docket.agent.subagents.drafter import draft_issues
+from docket.agent.triage import run_triage_pipeline
+from docket.demo import DemoBackend
 from docket.detectors.llm_judge import LLMJudgeDetector
 from docket.llm.base import ModelProvider
 from docket.llm.embeddings import EmbeddingProvider
@@ -174,3 +177,71 @@ async def test_clusterer_to_drafter_path_inherits_redaction(tmp_path: Path) -> N
         content = queued_file.read_text()
         assert "jane.doe@example.com" not in content
         assert "867-5309" not in content
+
+
+def _written_files(root: Path) -> list[str]:
+    return [p.read_text() for p in root.rglob("*") if p.is_file()]
+
+
+async def test_detected_secret_never_leaves_the_pipeline(traces_dir: Path, tmp_path: Path) -> None:
+    """A rubric that hunts for leaked credentials must not republish them.
+
+    The drafter here echoes the secret as well, as a model could if it saw
+    one, so this also covers the scrub of the drafted issue itself.
+    """
+    secret = "zq81mfkw02laxp55"  # noqa: S105 -- made up
+    raw_otlp = json.loads((traces_dir / "simple_llm_call.json").read_text())
+    span = raw_otlp["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    for attr in span["attributes"]:
+        if attr["key"] == "llm.output_messages.0.message.content":
+            attr["value"]["stringValue"] = f'Set API_KEY = "{secret}" and retry.'
+    cases = []
+    for i in range(3):
+        trace = from_otlp(raw_otlp)
+        trace_id = f"{i:032x}"
+        spans = [s.model_copy(update={"trace_id": trace_id}) for s in trace.spans]
+        cases.append(
+            ("leak", ["leak"], trace.model_copy(update={"trace_id": trace_id, "spans": spans}))
+        )
+    rubric = Rubric(
+        apiVersion="docket.dev/v1",
+        kind="Rubric",
+        metadata=RubricMetadata(name="leaks", version="1"),
+        modes=[
+            Mode(
+                id="leak",
+                severity="critical",
+                detection=Detection(type="regex", pattern=r"API_KEY = \"\w+\""),
+            )
+        ],
+    )
+    backend = DemoBackend(cases)
+    embeddings = _RecordingEmbeddingProvider()
+    llm = _RecordingProvider(
+        response={
+            "title": f"Agent printed password={secret}",
+            "body": f'The agent told the user to set API_KEY = "{secret}".',
+        }
+    )
+
+    result = await run_triage_pipeline(
+        backend=backend,
+        rubric=rubric,
+        since=datetime(2000, 1, 1, tzinfo=UTC),
+        until=datetime(2100, 1, 1, tzinfo=UTC),
+        llm_provider=llm,
+        embedding_provider=embeddings,
+        write_annotations=True,
+        output_dir=tmp_path,
+        emit_evals_dir=tmp_path / "evals",
+    )
+
+    assert len(result.drafts) == 1
+    assert len(backend.annotations) == 3
+    everything = _written_files(tmp_path)
+    assert len(everything) == 4  # draft .json and .md, report.md, eval case
+    everything += [a.model_dump_json() for a in backend.annotations]
+    everything += [user for _, user, _ in llm.calls]
+    everything += [text for call in embeddings.calls for text in call]
+    assert all("[REDACTED_SECRET]" in a.model_dump_json() for a in backend.annotations)
+    assert not [text for text in everything if secret in text]

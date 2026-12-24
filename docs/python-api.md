@@ -18,6 +18,7 @@ from docket.adapters.trace.phoenix import PhoenixAdapter
 from docket.agent.triage import run_triage_pipeline
 from docket.rubric.loader import load_rubric
 
+
 async def main() -> None:
     backend = PhoenixAdapter(base_url="http://localhost:6006")
     rubric = load_rubric("docket.dev/builtin/agents/v1")
@@ -35,6 +36,7 @@ async def main() -> None:
     print(result.report_markdown)
     for cluster in result.clusters:
         print(cluster.mode_id, cluster.stats.size, cluster.representative_trace_id)
+
 
 asyncio.run(main())
 ```
@@ -109,11 +111,12 @@ from docket.adapters.tracker.jira import JiraAdapter
 from docket.adapters.tracker.linear import LinearAdapter
 from docket.adapters.tracker.github import GitHubAdapter
 
-PhoenixAdapter(base_url, api_key=None, max_list_pages=...)
+PhoenixAdapter(base_url, api_key=None, project=None, max_list_pages=...)
 LangfuseAdapter(host, public_key=None, secret_key=None, max_list_pages=...)
 LangsmithAdapter(endpoint, api_key, project=None, max_list_pages=...)
-JiraAdapter(host, project, email=None, api_token=None, pat=None,
-            deployment=None, max_list_pages=...)   # deployment: "cloud"|"datacenter"|None=auto
+JiraAdapter(
+    host, project, email=None, api_token=None, pat=None, deployment=None, max_list_pages=...
+)  # deployment: "cloud"|"datacenter"|None=auto
 LinearAdapter(team_id, api_key, endpoint=..., max_list_pages=...)
 GitHubAdapter(owner, repo, token, api_url=..., max_list_pages=...)
 ```
@@ -158,21 +161,25 @@ async def close() -> None
 
 ```python
 from docket.llm import (
-    build_provider, build_embedding_provider,
-    ModelProvider, AnthropicProvider, OpenAIProvider,
-    EmbeddingProvider, OpenAIEmbeddingProvider,
-    DEFAULT_PROVIDER_URI,    # "anthropic:claude-haiku-4-5-20251001"
-    DEFAULT_EMBEDDING_URI,   # "openai:text-embedding-3-small"
+    build_provider,
+    build_embedding_provider,
+    ModelProvider,
+    AnthropicProvider,
+    OpenAIProvider,
+    EmbeddingProvider,
+    OpenAIEmbeddingProvider,
+    DEFAULT_PROVIDER_URI,  # "anthropic:claude-haiku-4-5-20251001"
+    DEFAULT_EMBEDDING_URI,  # "openai:text-embedding-3-small"
 )
 
-provider = build_provider("anthropic:claude-sonnet-4-6")   # "provider:model" URI
+provider = build_provider("anthropic:claude-sonnet-4-6")  # "provider:model" URI
 embedder = build_embedding_provider(DEFAULT_EMBEDDING_URI)
 ```
 
 `ModelProvider` is one method:
 `async structured_complete(system: str, user: str, schema: dict) -> dict` —
 the schema (JSON Schema draft 2020-12) is enforced via the provider's
-native mechanism (Anthropic forced tool use; OpenAI `response_format`),
+native mechanism (Anthropic tool use; OpenAI `response_format`),
 raising `DetectionError` on enforcement failure. Implement this ABC to
 plug in any other provider; constructors accept `api_key=None` (falls
 back to the SDK's environment lookup) and an injectable `client` for
@@ -188,8 +195,9 @@ from docket.agent.subagents.classifier import Classifier
 
 classifier = Classifier(provider, batch_size=1, concurrency=8)
 results = await classifier.classify_all(
-    [(trace_id, open_inference_trace), ...], rubric,
-)   # -> dict[trace_id, list[Classification]]
+    [(trace_id, open_inference_trace), ...],
+    rubric,
+)  # -> dict[trace_id, list[Classification]]
 ```
 
 Retries each (trace, mode) up to 3 times with backoff, then marks it
@@ -200,7 +208,7 @@ errored rather than raising.
 ## Rubrics
 
 ```python
-from docket.rubric.loader import load_rubric        # resolves + merges imports
+from docket.rubric.loader import load_rubric  # resolves + merges imports
 from docket.rubric.validator import validate_rubric_yaml
 from docket.rubric.spec import Rubric, Mode, Detection
 ```
@@ -247,6 +255,7 @@ Everything raised on purpose derives from `DocketError`:
 | `RubricError` → `RubricValidationError`, `RubricImportError` | rubric schema / import problems |
 | `DetectionError` | a detector or provider structured-output failure |
 | `BackendError` | trace-backend call failed (after retries) |
+| `WindowTooLargeError` | a `BackendError`: the window holds more traces than the adapter lists in one go |
 | `TrackerError` | tracker call failed (after retries) |
 | `BudgetExceededError` | trace cap or cost ceiling tripped pre-fetch |
 
@@ -255,9 +264,11 @@ thrown deliberately.
 
 ## Observability (`docket.observability`)
 
-- `redact(text: str) -> str` — the PII scrub (emails, phones, SSNs,
-  account numbers) applied before logging and judge input. Call it on
-  anything user-derived you log yourself.
+- `redact(text: str) -> str` — the PII and secret scrub (emails, phones,
+  SSNs, account and card numbers, API keys, tokens, passwords) applied
+  before logging and judge input. Call it on anything user-derived you
+  log yourself. `redact_value(value)` does the same for every string
+  inside a JSON-like value.
 - `configure_instrumentation(endpoint=...)` — context manager; while
   active, the pipeline emits its own OpenInference spans via OTLP
   (defaults target a local Phoenix at `http://localhost:6006`).

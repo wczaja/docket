@@ -1,94 +1,51 @@
 """Phoenix trace-backend adapter (design §5.1).
 
-Phoenix exposes traces as collections of spans through a GraphQL endpoint at
-`/graphql` and accepts span annotations through `/v1/span_annotations` (the
-Phoenix 5.x annotation API). This adapter wraps both surfaces in the
-`TraceBackend` contract.
+Reads traces, spans, and annotations through Phoenix's documented REST API
+(`/v1/projects/{project}/...`) and writes span annotations through
+`/v1/span_annotations`. Needs Phoenix 13.15 or newer, the first release with
+the per-project trace listing. The GraphQL endpoint is deliberately not used:
+its schema is internal to the Phoenix UI and changes without notice.
 
-The GraphQL queries here are intentionally minimal — Phoenix's schema is
-broad and varies by version. Production deployments should pin a Phoenix
-version and the adapter should be re-validated against that version's schema
-on upgrade. The unit tests in this repo run against a mocked HTTP transport;
-end-to-end validation against a real Phoenix happens in the integration test
-(C3) under `tests/integration/test_phoenix_e2e.py`.
+The unit tests mock HTTP, so they can only check this adapter against our idea
+of Phoenix. `tests/contract/test_phoenix_contract.py` checks it against a real
+server and runs in CI for the oldest supported and a current Phoenix release.
 """
 
-import json
 import logging
-from datetime import UTC, datetime
+import re
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from urllib.parse import quote
 
 import httpx
 
 from docket.adapters._retry import request_with_retry
 from docket.adapters.base import TraceBackend
-from docket.errors import BackendError
+from docket.errors import BackendError, WindowTooLargeError
 from docket.models.classification import Annotation
 from docket.models.trace import Event, OpenInferenceTrace, Span, Status
 from docket.observability import redact
 
 log = logging.getLogger(__name__)
 
-_LIST_SPANS_QUERY = """\
-query ListSpans($start: DateTime!, $end: DateTime, $first: Int!, $after: String) {
-  spans(timeRange: {start: $start, end: $end}, first: $first, after: $after) {
-    edges {
-      node {
-        context { traceId }
-      }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}
-"""
+DEFAULT_PHOENIX_PROJECT = "default"  # Phoenix files traces here when an app names no project
+MIN_PHOENIX_VERSION = "13.15"
 
-_GET_TRACE_SPANS_QUERY = """\
-query GetTraceSpans($traceId: ID!, $first: Int!, $after: String) {
-  spans(traceIds: [$traceId], first: $first, after: $after) {
-    edges {
-      node {
-        context { traceId spanId }
-        parentId
-        name
-        startTime
-        endTime
-        attributes
-        statusCode
-        statusMessage
-        events {
-          name
-          timeUnixNano
-          attributes
-        }
-      }
-    }
-    pageInfo {
-      hasNextPage
-      endCursor
-    }
-  }
-}
-"""
-
-_GET_ROOT_SPAN_QUERY = """\
-query GetRootSpan($traceId: ID!, $first: Int!) {
-  spans(traceIds: [$traceId], first: $first) {
-    edges {
-      node {
-        context { spanId }
-        parentId
-      }
-    }
-  }
-}
-"""
-
-_DEFAULT_PAGE_SIZE = 500
+_TRACE_PAGE_SIZE = 1000  # Phoenix's maximum
+_TRACE_PAGE_SIZE_WITH_SPANS = 200
+_SPAN_PAGE_SIZE = 500
+_ANNOTATION_PAGE_SIZE = 1000
+_ANNOTATION_SPAN_ID_BATCH = 100  # span IDs travel in the query string; keeps URLs under ~3 KB
 _MAX_PAGES = 50  # safety cap to avoid runaway pagination; mirrors the other adapters
 _PROCESSED_SENTINEL_NAME = "docket:processed"
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+# Phoenix parses these JSON-string attributes on ingest and returns them split
+# into one key per leaf (`tool.parameters.path`), so they have to be regrouped.
+_JSON_ATTRIBUTE_RE = re.compile(
+    r"^((?:.+?\.)?(?:tool\.parameters|document\.metadata|llm\.prompt_template\.variables)"
+    r"|metadata)\.(.+)$"
+)
 
 
 class PhoenixAdapter(TraceBackend):
@@ -97,11 +54,14 @@ class PhoenixAdapter(TraceBackend):
         base_url: str,
         *,
         api_key: str | None = None,
+        project: str | None = None,
         client: httpx.AsyncClient | None = None,
         timeout: float = 30.0,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
+        self._project_was_chosen = bool(project)
+        self._project = project or DEFAULT_PHOENIX_PROJECT
         self._timeout = timeout
         self._client = client
 
@@ -128,36 +88,22 @@ class PhoenixAdapter(TraceBackend):
         until: datetime | None = None,
         filter: dict[str, Any] | None = None,
     ) -> list[str]:
+        """Trace IDs in the project whose start time is in `[since, until)`, oldest first."""
         del filter  # Phoenix filter passthrough lands when a real use-case shows up
-        edges = await self._collect_span_edges(
-            _LIST_SPANS_QUERY,
-            {
-                "start": _to_iso(since),
-                "end": _to_iso(until) if until is not None else None,
-                "first": _DEFAULT_PAGE_SIZE,
-            },
-            context="list_traces",
-        )
-        seen: list[str] = []
-        seen_set: set[str] = set()
-        for edge in edges:
-            trace_id = _safe_get(edge, "node", "context", "traceId")
-            if isinstance(trace_id, str) and trace_id not in seen_set:
-                seen.append(trace_id)
-                seen_set.add(trace_id)
-        return seen
+        traces = await self._collect_traces(since, until)
+        if not traces and not self._project_was_chosen:
+            await self._warn_if_other_projects()
+        return list(traces)
 
     async def get_trace(self, trace_id: str) -> OpenInferenceTrace:
-        edges = await self._collect_span_edges(
-            _GET_TRACE_SPANS_QUERY,
-            {"traceId": trace_id, "first": _DEFAULT_PAGE_SIZE},
-            context=f"get_trace({trace_id!r})",
+        nodes = await self._collect_spans(trace_id)
+        # Phoenix returns the newest span first; the judge has to read the
+        # trace in the order it happened. Reversing before the (stable) sort
+        # keeps ingestion order for spans that share a start time.
+        spans = sorted(
+            (span for node in reversed(nodes) if (span := _decode_phoenix_span(node)) is not None),
+            key=lambda span: span.start_time_unix_nano,
         )
-        spans = [
-            span
-            for edge in edges
-            if "node" in edge and (span := _decode_phoenix_span(edge["node"])) is not None
-        ]
         if not spans:
             raise BackendError(f"Phoenix: trace {trace_id!r} returned no spans")
         return OpenInferenceTrace(trace_id=trace_id, spans=spans)
@@ -165,7 +111,7 @@ class PhoenixAdapter(TraceBackend):
     async def annotate_trace(self, trace_id: str, annotation: Annotation) -> None:
         # A trace ID is not a span ID: Phoenix span annotations must target a
         # real span, so we anchor triage annotations on the trace's root span.
-        root_span_id = await self._resolve_root_span_id(trace_id)
+        root_span_id = await self._resolve_anchor_span_id(trace_id)
         body = {
             "data": [
                 {
@@ -214,7 +160,7 @@ class PhoenixAdapter(TraceBackend):
     async def search_traces(self, query: str, k: int = 10) -> list[str]:
         del query, k
         raise NotImplementedError(
-            "Phoenix semantic search is not exposed via GraphQL in v1.0; "
+            "Phoenix does not expose semantic search through its API; "
             "use `list_traces` with a time window and post-filter in-process."
         )
 
@@ -225,7 +171,7 @@ class PhoenixAdapter(TraceBackend):
         run_id: str,
         rubric_version: str,
     ) -> None:
-        root_span_id = await self._resolve_root_span_id(trace_id)
+        root_span_id = await self._resolve_anchor_span_id(trace_id)
         # Same upsert mechanics as annotate_trace: re-marking the same
         # (trace, run, rubric) overwrites rather than duplicates.
         sentinel_key = f"{trace_id}|{run_id}|{rubric_version}|{_PROCESSED_SENTINEL_NAME}"
@@ -273,128 +219,211 @@ class PhoenixAdapter(TraceBackend):
         since: datetime,
         until: datetime | None = None,
     ) -> set[str]:
-        # Phoenix's GraphQL schema exposes span annotations as a sub-field of
-        # spans; we query annotations matching our sentinel name + run_id and
-        # collect the parent trace IDs. The window scope keeps the result set
-        # bounded even for high-volume projects.
-        query = """
-        query ListProcessed($name: String!, $start: DateTime!, $end: DateTime) {
-          spanAnnotations(filter: {name: $name, timeRange: {start: $start, end: $end}}) {
-            spanId
-            traceId
-            metadata
-          }
-        }
-        """
-        payload = {
-            "query": query,
-            "variables": {
-                "name": _PROCESSED_SENTINEL_NAME,
-                "start": _to_iso(since),
-                "end": _to_iso(until) if until is not None else None,
-            },
-        }
-        data = await self._graphql(payload)
-        annotations = data.get("spanAnnotations") or []
+        # Phoenix looks annotations up by span ID, so find the span each
+        # trace's sentinel would sit on and ask about those. The window scope
+        # keeps the result set bounded even for high-volume projects.
+        traces = await self._collect_traces(since, until, include_spans=True)
+        trace_id_by_anchor: dict[str, str] = {}
+        for trace_id, trace in traces.items():
+            anchor = _anchor_span_id(trace.get("spans") or [])
+            if anchor is not None:
+                trace_id_by_anchor[anchor] = trace_id
+        anchors = list(trace_id_by_anchor)
         processed: set[str] = set()
-        for ann in annotations:
-            if not isinstance(ann, dict):
-                continue
-            metadata = ann.get("metadata") or {}
-            if isinstance(metadata, dict) and metadata.get("run_id") == run_id:
-                tid = ann.get("traceId") or ann.get("spanId")
-                if isinstance(tid, str):
+        for i in range(0, len(anchors), _ANNOTATION_SPAN_ID_BATCH):
+            for ann in await self._collect_sentinels(anchors[i : i + _ANNOTATION_SPAN_ID_BATCH]):
+                metadata = ann.get("metadata")
+                if (
+                    ann.get("name") == _PROCESSED_SENTINEL_NAME
+                    and isinstance(metadata, dict)
+                    and metadata.get("run_id") == run_id
+                    and (tid := trace_id_by_anchor.get(str(ann.get("span_id")))) is not None
+                ):
                     processed.add(tid)
         return processed
 
-    async def _collect_span_edges(
+    async def _collect_traces(
         self,
-        query: str,
-        variables: dict[str, Any],
+        since: datetime,
+        until: datetime | None,
         *,
-        context: str,
+        include_spans: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """Trace records in the window keyed by trace ID, oldest first.
+
+        Pages by start time instead of following `next_cursor`: before the
+        cursor carried a sort key, Phoenix ordered by start time but resumed by
+        row ID, which skips traces that were ingested out of order. Each page
+        restarts at the last start time seen (inclusive), so ties are re-read
+        and dropped here rather than lost.
+        """
+        limit = _TRACE_PAGE_SIZE_WITH_SPANS if include_spans else _TRACE_PAGE_SIZE
+        params: dict[str, Any] = {
+            "start_time": _to_iso(since),
+            "sort": "start_time",
+            "order": "asc",
+            "limit": limit,
+        }
+        if until is not None:
+            params["end_time"] = _to_iso(until)
+        if include_spans:
+            params["include_spans"] = "true"
+        # The same ceiling either way, or a window that lists fine couldn't resume.
+        max_traces = _MAX_PAGES * _TRACE_PAGE_SIZE
+        collected: dict[str, dict[str, Any]] = {}
+        for _ in range(max_traces // limit):
+            page, next_cursor = await self._get_page("traces", params)
+            for trace in page:
+                trace_id = trace.get("trace_id")
+                if isinstance(trace_id, str) and trace_id:
+                    collected.setdefault(trace_id, trace)
+            if not page or next_cursor is None:
+                return collected
+            resume_at = page[-1].get("start_time")
+            if not isinstance(resume_at, str) or resume_at == page[0].get("start_time"):
+                raise BackendError(
+                    f"Phoenix: more than {limit} traces share the start time {resume_at!r}; "
+                    "docket cannot page past them without skipping some."
+                )
+            params["start_time"] = resume_at
+        raise WindowTooLargeError(_page_cap_message("listing traces", max_traces, "traces"))
+
+    async def _collect_spans(
+        self, trace_id: str, *, roots_only: bool = False
     ) -> list[dict[str, Any]]:
-        """Page through a `spans` connection with an `after` cursor.
+        params: dict[str, Any] = {"trace_id": trace_id, "limit": _SPAN_PAGE_SIZE}
+        if roots_only:
+            params["parent_id"] = "null"
+        spans = await self._follow_cursor("spans", params, context=f"reading trace {trace_id!r}")
+        if any(_safe_get(span, "context", "trace_id") != trace_id for span in spans):
+            # Older servers ignore the unknown filter and return every span in
+            # the project; judging that as one trace would be silently wrong.
+            raise BackendError(
+                f"Phoenix ignored the trace_id filter. {_version_hint(self._base_url)}"
+            )
+        return spans
+
+    async def _collect_sentinels(self, span_ids: list[str]) -> list[dict[str, Any]]:
+        return await self._follow_cursor(
+            "span_annotations",
+            {
+                "span_ids": span_ids,
+                "include_annotation_names": _PROCESSED_SENTINEL_NAME,
+                "limit": _ANNOTATION_PAGE_SIZE,
+            },
+            context="reading checkpoint annotations",
+        )
+
+    async def _follow_cursor(
+        self, resource: str, params: dict[str, Any], *, context: str
+    ) -> list[dict[str, Any]]:
+        """Read every page of a cursor-paginated project resource.
 
         Raises `BackendError` when `_MAX_PAGES` is exhausted while more pages
         remain — the design forbids silently truncating a window or a trace.
         """
         collected: list[dict[str, Any]] = []
-        after: str | None = None
+        cursor: str | None = None
         for _ in range(_MAX_PAGES):
-            payload = {"query": query, "variables": {**variables, "after": after}}
-            data = await self._graphql(payload)
-            edges = _safe_get(data, "spans", "edges", default=[])
-            if not isinstance(edges, list):
-                raise BackendError(
-                    f"Phoenix: unexpected `spans.edges` shape: {type(edges).__name__}"
-                )
-            collected.extend(edge for edge in edges if isinstance(edge, dict))
-            page_info = _safe_get(data, "spans", "pageInfo", default={})
-            if not isinstance(page_info, dict):
-                page_info = {}
-            end_cursor = page_info.get("endCursor")
-            if not page_info.get("hasNextPage") or not isinstance(end_cursor, str):
+            page, cursor = await self._get_page(
+                resource, params if cursor is None else {**params, "cursor": cursor}
+            )
+            collected.extend(page)
+            if cursor is None:
                 return collected
-            after = end_cursor
-        raise BackendError(
-            f"Phoenix: {context} exceeded the {_MAX_PAGES}-page safety cap "
-            f"({_MAX_PAGES * _DEFAULT_PAGE_SIZE} spans) with more pages remaining; "
-            "narrow the time window and re-run rather than truncating silently."
+        raise BackendError(_page_cap_message(context, _MAX_PAGES * int(params["limit"]), "records"))
+
+    async def _resolve_anchor_span_id(self, trace_id: str) -> str:
+        """The span that carries docket's annotations for this trace.
+
+        No cross-call caching — the runtime is stateless by design.
+        """
+        spans = await self._collect_spans(trace_id, roots_only=True)
+        if not spans:
+            # The root lives in a service that doesn't report to this Phoenix.
+            spans = await self._collect_spans(trace_id)
+        anchor = _anchor_span_id(spans)
+        if anchor is None:
+            raise BackendError(f"Phoenix: could not resolve a root span for trace {trace_id!r}")
+        return anchor
+
+    async def _warn_if_other_projects(self) -> None:
+        """An empty default project usually means the app logs to a named one."""
+        try:
+            body = await self._get_json("/v1/projects", {})
+        except BackendError as e:
+            log.debug("could not list Phoenix projects: %s", e)
+            return
+        others = sorted(
+            str(p["name"])
+            for p in body.get("data") or []
+            if isinstance(p, dict) and p.get("name") not in (None, self._project)
+        )
+        if others:
+            log.warning(
+                "Phoenix project %r has no traces in this window, but other projects exist: %s. "
+                "Choose one with --phoenix-project or PHOENIX_PROJECT_NAME.",
+                self._project,
+                ", ".join(others),
+            )
+
+    async def _get_page(
+        self, resource: str, params: dict[str, Any]
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        """One page of `/v1/projects/{project}/{resource}` plus its next cursor."""
+        path = f"/v1/projects/{quote(self._project, safe='')}/{resource}"
+        body = await self._get_json(path, params)
+        data = body.get("data")
+        if not isinstance(data, list):
+            raise BackendError(f"Phoenix: {path} response has no `data` list")
+        cursor = body.get("next_cursor")
+        return (
+            [item for item in data if isinstance(item, dict)],
+            cursor if isinstance(cursor, str) and cursor else None,
         )
 
-    async def _resolve_root_span_id(self, trace_id: str) -> str:
-        """Resolve the trace's root span (the span with no parent).
-
-        Annotations must target a real span; the first page of spans is
-        enough to find the root. No cross-call caching — the runtime is
-        stateless by design.
-        """
-        payload = {
-            "query": _GET_ROOT_SPAN_QUERY,
-            "variables": {"traceId": trace_id, "first": _DEFAULT_PAGE_SIZE},
-        }
-        data = await self._graphql(payload)
-        edges = _safe_get(data, "spans", "edges", default=[])
-        if not isinstance(edges, list):
-            raise BackendError(f"Phoenix: unexpected `spans.edges` shape: {type(edges).__name__}")
-        for edge in edges:
-            node = _safe_get(edge, "node")
-            if not isinstance(node, dict) or node.get("parentId"):
-                continue
-            span_id = _safe_get(node, "context", "spanId")
-            if isinstance(span_id, str) and span_id:
-                return span_id
-        raise BackendError(f"Phoenix: could not resolve a root span for trace {trace_id!r}")
-
-    async def _graphql(self, payload: dict[str, Any]) -> dict[str, Any]:
-        client = self._get_client()
-        # GraphQL queries are reads — idempotent, safe to retry on 5xx/timeouts.
+    async def _get_json(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
         response = await request_with_retry(
-            client,
-            "POST",
-            "/graphql",
+            self._get_client(),
+            "GET",
+            path,
             error_cls=BackendError,
             idempotent=True,
-            json_body=payload,
+            params=params,
         )
+        if response.status_code == 404:
+            raise BackendError(
+                f"Phoenix returned 404 for project {self._project!r}: {redact(response.text)}. "
+                "Set the project with --phoenix-project or PHOENIX_PROJECT_NAME."
+            )
         if response.status_code >= 400:
             raise BackendError(
-                f"Phoenix GraphQL request failed with "
-                f"{response.status_code}: {redact(response.text)}"
+                f"Phoenix GET {path} failed with {response.status_code}: {redact(response.text)}"
             )
         try:
             parsed = response.json()
-        except json.JSONDecodeError as e:
-            raise BackendError(f"Phoenix GraphQL returned non-JSON: {e}") from e
+        except ValueError as e:
+            # Phoenix answers unknown routes with its web UI and a 200.
+            raise BackendError(
+                f"Phoenix returned non-JSON for {path}. {_version_hint(self._base_url)}"
+            ) from e
         if not isinstance(parsed, dict):
-            raise BackendError(f"Phoenix GraphQL returned non-object: {type(parsed).__name__}")
-        if "errors" in parsed and parsed["errors"]:
-            raise BackendError(f"Phoenix GraphQL errors: {redact(str(parsed['errors']))}")
-        data = parsed.get("data")
-        if not isinstance(data, dict):
-            raise BackendError("Phoenix GraphQL response missing `data` object")
-        return cast(dict[str, Any], data)
+            raise BackendError(f"Phoenix {path} returned non-object: {type(parsed).__name__}")
+        return cast(dict[str, Any], parsed)
+
+
+def _version_hint(base_url: str) -> str:
+    return (
+        f"docket needs Phoenix {MIN_PHOENIX_VERSION} or newer; check the version running at "
+        f"{base_url} and that the URL points at Phoenix itself."
+    )
+
+
+def _page_cap_message(context: str, cap: int, noun: str) -> str:
+    return (
+        f"Phoenix: {context} exceeded the safety cap of {cap} {noun} with more pages "
+        "remaining; narrow the time window and re-run rather than truncating silently."
+    )
 
 
 def _to_iso(dt: datetime) -> str:
@@ -410,34 +439,88 @@ def _safe_get(obj: Any, *keys: str, default: Any = None) -> Any:
     return cur
 
 
+def _anchor_span_id(spans: list[dict[str, Any]]) -> str | None:
+    """Pick the span annotations hang off: the earliest root, or the earliest
+    span when the root was never ingested. Accepts both REST span shapes (the
+    full one nests IDs under `context`; the trace listing's does not)."""
+    keyed = [
+        (
+            bool(span.get("parent_id")),
+            _iso_to_unix_nano(str(span.get("start_time") or "")) or 0,
+            span_id,
+        )
+        for span in spans
+        if isinstance(
+            span_id := span.get("span_id") or _safe_get(span, "context", "span_id"),
+            str,
+        )
+    ]
+    return min(keyed)[2] if keyed else None
+
+
+def _restore_attributes(span: dict[str, Any]) -> dict[str, Any]:
+    """Undo the two changes Phoenix makes to OpenInference attributes.
+
+    It moves `openinference.span.kind` to a top-level `span_kind`, and splits
+    the JSON-string attributes into one key per leaf.
+    """
+    raw = span.get("attributes")
+    raw = raw if isinstance(raw, dict) else {}
+    attributes: dict[str, Any] = {}
+    leaves: dict[str, dict[str, Any]] = {}
+    for key, value in raw.items():
+        if match := _JSON_ATTRIBUTE_RE.match(key):
+            leaves.setdefault(match.group(1), {})[match.group(2)] = value
+        else:
+            attributes[key] = value
+    for key, group in leaves.items():
+        attributes[key] = _nest(group)
+    kind = span.get("span_kind")
+    if isinstance(kind, str) and kind and kind != "UNKNOWN":
+        attributes["openinference.span.kind"] = kind
+    return attributes
+
+
+def _nest(leaves: dict[str, Any]) -> dict[str, Any]:
+    """`{"opts.force": True, "ids.0": 7}` -> `{"opts": {"force": True}, "ids": [7]}`."""
+    split = {path: path.split(".") for path in leaves}
+    prefixes = {".".join(parts[:i]) for parts in split.values() for i in range(1, len(parts))}
+    if prefixes & leaves.keys():
+        return dict(leaves)  # `a` and `a.b` both hold values; nesting would lose one
+    root: dict[str, Any] = {}
+    for path, (*parents, last) in split.items():
+        current = root
+        for part in parents:
+            current = current.setdefault(part, {})
+        current[last] = leaves[path]
+    return {key: _listify(value) for key, value in root.items()}
+
+
+def _listify(value: Any) -> Any:
+    if not isinstance(value, dict):
+        return value
+    converted = {key: _listify(item) for key, item in value.items()}
+    if converted and set(converted) == {str(i) for i in range(len(converted))}:
+        return [converted[str(i)] for i in range(len(converted))]
+    return converted
+
+
 def _decode_phoenix_span(node: dict[str, Any]) -> Span | None:
-    """Decode one Phoenix span node; returns None (with a redacted warning)
+    """Decode one REST span; returns None (with a redacted warning)
     when neither timestamp is parseable rather than fabricating epoch values."""
-    ctx = node.get("context") or {}
-    trace_id = ctx.get("traceId", "")
-    span_id = ctx.get("spanId", "")
-    parent = node.get("parentId") or None
-    attributes = node.get("attributes") or {}
-    if isinstance(attributes, str):
-        try:
-            attributes = json.loads(attributes)
-        except json.JSONDecodeError:
-            attributes = {}
-    if not isinstance(attributes, dict):
-        attributes = {}
-    status_code_raw = node.get("statusCode") or "UNSET"
-    status_code = _normalize_status_code(status_code_raw)
-    status = Status(code=status_code, message=node.get("statusMessage"))
+    trace_id = _safe_get(node, "context", "trace_id", default="")
+    span_id = _safe_get(node, "context", "span_id", default="")
     events = [
         Event(
             name=e.get("name", ""),
-            time_unix_nano=int(e.get("timeUnixNano", 0)),
+            time_unix_nano=_iso_to_unix_nano(str(e.get("timestamp") or "")) or 0,
             attributes=e.get("attributes") or {},
         )
         for e in node.get("events") or []
+        if isinstance(e, dict)
     ]
-    start_ns = _iso_to_unix_nano(node.get("startTime", ""))
-    end_ns = _iso_to_unix_nano(node.get("endTime", ""))
+    start_ns = _iso_to_unix_nano(str(node.get("start_time") or ""))
+    end_ns = _iso_to_unix_nano(str(node.get("end_time") or ""))
     if start_ns is None:
         start_ns = end_ns  # zero-duration span beats a ~56-year epoch latency
     if end_ns is None:
@@ -452,26 +535,22 @@ def _decode_phoenix_span(node: dict[str, Any]) -> Span | None:
     return Span(
         span_id=span_id,
         trace_id=trace_id,
-        parent_span_id=parent,
-        name=node.get("name", ""),
+        parent_span_id=node.get("parent_id") or None,
+        name=node.get("name") or "",
         start_time_unix_nano=start_ns,
         end_time_unix_nano=end_ns,
-        attributes=attributes,
+        attributes=_restore_attributes(node),
         events=events,
-        status=status,
+        status=Status(
+            code=_normalize_status_code(node.get("status_code")),
+            message=node.get("status_message") or None,
+        ),
     )
 
 
 def _normalize_status_code(raw: Any) -> Any:
-    if isinstance(raw, str):
-        upper = raw.upper()
-        if upper in ("OK", "ERROR", "UNSET"):
-            return upper
-        if upper == "STATUS_CODE_OK":
-            return "OK"
-        if upper == "STATUS_CODE_ERROR":
-            return "ERROR"
-    return "UNSET"
+    upper = raw.upper() if isinstance(raw, str) else ""
+    return upper if upper in ("OK", "ERROR") else "UNSET"
 
 
 def _iso_to_unix_nano(iso: str) -> int | None:
@@ -486,4 +565,5 @@ def _iso_to_unix_nano(iso: str) -> int | None:
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
-    return int(dt.timestamp() * 1_000_000_000)
+    # Integer arithmetic: a float can't hold present-day epoch nanoseconds exactly.
+    return (dt - _EPOCH) // timedelta(microseconds=1) * 1000

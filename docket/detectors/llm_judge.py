@@ -22,19 +22,41 @@ from jsonschema.exceptions import SchemaError
 from jsonschema.exceptions import ValidationError as JSONSchemaValidationError
 
 from docket.detectors.base import Detector
-from docket.errors import DetectionError
+from docket.errors import DetectionError, DocketError, UnreadableTraceError
 from docket.llm import build_provider
 from docket.llm.base import ModelProvider
+from docket.llm.untrusted import fence, notice
 from docket.models.trace import TraceLike, Verdict
 from docket.observability import redact
-from docket.rubric.spec import Mode
+from docket.rubric.spec import Detection, Mode, Rubric
+
+_TRACE_TAG = "trace_data"
 
 _SYSTEM_PROMPT = (
     "You are an LLM agent failure-mode classifier. Given a trace and a failure "
     "mode definition, decide whether the failure mode is present. Return strictly "
     "the JSON object described by the schema. The `positive` field is true when "
-    "the failure mode is present in the trace."
+    "the failure mode is present in the trace.\n\n" + notice(_TRACE_TAG)
 )
+
+
+def preflight_judge_models(rubric: Rubric) -> None:
+    """Check the URI and API key of every per-mode `model:` override.
+
+    Without this a missing key only surfaces once every trace has been fetched.
+    """
+    for mode in rubric.modes:
+        for uri in _judge_models(mode.detection):
+            try:
+                build_provider(uri).preflight()
+            except DocketError as e:
+                raise type(e)(f"Mode {mode.id!r} uses judge model {uri!r}: {e}") from e
+
+
+def _judge_models(detection: Detection) -> list[str]:
+    if detection.type == "llm_judge":
+        return [detection.model] if detection.model is not None else []
+    return [uri for operand in detection.operands or [] for uri in _judge_models(operand)]
 
 
 class LLMJudgeDetector(Detector):
@@ -46,6 +68,12 @@ class LLMJudgeDetector(Detector):
         self._override_providers: dict[str, ModelProvider] = {}
 
     async def evaluate(self, mode: Mode, trace: TraceLike) -> Verdict:
+        if not trace.full_text.strip():
+            # Asking anyway would buy a confident verdict about nothing.
+            raise UnreadableTraceError(
+                "the trace has no readable text (no LLM messages, tool calls, documents, "
+                "or span input/output that docket recognizes)"
+            )
         verdicts = await self._evaluate_chunk(mode, [trace])
         return verdicts[0]
 
@@ -145,8 +173,8 @@ class LLMJudgeDetector(Detector):
     def _build_single_prompt(instruction: str, trace_text: str, context: str | None) -> str:
         parts: list[str] = [f"Instructions:\n{instruction}"]
         if context:
-            parts.append(f"Context:\n{context}")
-        parts.append(f"Trace:\n{trace_text}")
+            parts.append(f"Context:\n{fence(_TRACE_TAG, context)}")
+        parts.append(f"Trace:\n{fence(_TRACE_TAG, trace_text)}")
         return "\n\n".join(parts)
 
     @staticmethod
@@ -159,12 +187,12 @@ class LLMJudgeDetector(Detector):
         for i, (text, ctx) in enumerate(zip(trace_texts, contexts, strict=True)):
             block = f"=== Trace {i + 1} ==="
             if ctx:
-                block += f"\nContext: {ctx}"
-            block += f"\n{text}"
+                block += f"\nContext:\n{fence(_TRACE_TAG, ctx)}"
+            block += f"\n{fence(_TRACE_TAG, text)}"
             parts.append(block)
         parts.append(
-            "Return an object with a `verdicts` array containing exactly one "
-            "entry per trace, in the same order."
+            "Judge each trace on its own. Return an object with a `verdicts` array "
+            "containing exactly one entry per trace, in the same order."
         )
         return "\n\n".join(parts)
 

@@ -143,10 +143,13 @@ def _edit_draft(
     return _apply_markdown_edits(draft, edited_text)
 
 
-_TITLE_RE = re.compile(r"^#\s+(.+)$", re.MULTILINE)
+_TITLE_RE = re.compile(r"^#[ \t]+(.+)$", re.MULTILINE)
+# The body has `##` sections of its own, so it ends at the *last* heading that
+# `to_markdown` puts after it, not at the next heading.
 _DESCRIPTION_RE = re.compile(
-    r"##\s+Description\s*\n+(.+?)(?=\n##\s+|\Z)",
-    re.DOTALL,
+    r"^##[ \t]+Description[ \t]*\n(.*)(?=^##[ \t]+Member traces[ \t]*$)"
+    r"|^##[ \t]+Description[ \t]*\n(.*)\Z",
+    re.DOTALL | re.MULTILINE,
 )
 
 
@@ -162,7 +165,9 @@ def _apply_markdown_edits(draft: IssueDraft, text: str) -> IssueDraft:
     title_match = _TITLE_RE.search(text)
     description_match = _DESCRIPTION_RE.search(text)
     new_title = title_match.group(1).strip() if title_match else draft.title
-    new_body = description_match.group(1).strip() if description_match else draft.body
+    new_body = draft.body
+    if description_match:
+        new_body = (description_match.group(1) or description_match.group(2) or "").strip()
     # Re-attach provenance if it was stripped by the operator.
     if IssueProvenance.parse_from_body(new_body) is None:
         prov = IssueProvenance.parse_from_body(draft.body)

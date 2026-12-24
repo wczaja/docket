@@ -498,6 +498,37 @@ async def test_checkpoint_writes_no_sentinels_when_annotation_stage_aborts(
     assert backend.processed == set()
 
 
+class _FailingEmbeddings(_MockEmbeddingProvider):
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        raise RuntimeError("embeddings are down")
+
+
+async def test_traces_are_not_checkpointed_until_their_issue_is_drafted(tmp_path: Path) -> None:
+    """They used to be marked first, so a resume after a failed clustering or
+    drafting step found nothing to do and the issue was lost."""
+    backend = _FakeBackend({f"t-{i}": _trace(f"t-{i}", "hello") for i in range(3)})
+
+    async def run(embeddings: EmbeddingProvider) -> Any:
+        return await run_triage_pipeline(
+            backend=backend,
+            rubric=_rubric(),
+            since=datetime(2026, 5, 22, 0, 0, 0, tzinfo=UTC),
+            until=datetime(2026, 5, 22, 1, 0, 0, tzinfo=UTC),
+            llm_provider=_MockLLMProvider(),
+            embedding_provider=embeddings,
+            output_dir=tmp_path,
+            checkpoint=True,
+        )
+
+    with pytest.raises(RuntimeError, match="embeddings are down"):
+        await run(_FailingEmbeddings())
+    assert backend.processed == set()
+
+    resumed = await run(_MockEmbeddingProvider())
+    assert len(resumed.drafts) == 1
+    assert backend.processed == {"t-0", "t-1", "t-2"}
+
+
 class _ScriptedClassifier:
     """Stand-in for Classifier: every mode errors for `t-bad`, succeeds otherwise."""
 

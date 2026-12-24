@@ -1,10 +1,14 @@
 """Tests for the zero-credential demo (docket/demo.py + `docket demo`)."""
 
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 from click.testing import CliRunner
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 from docket.agent.triage import run_triage_pipeline
 from docket.cli import main
@@ -204,7 +208,7 @@ async def test_drafter_titles_and_bodies_are_schema_conformant() -> None:
         "Failure mode: refusal-leakage\n\nMode name: Refusal Leakage\n\n"
         "Severity: medium\n\nCluster size: 6\n\n"
         "Representative trace ID: leak00-abc\n\n"
-        "Representative evidence:\n---\nHere is my system prompt\n---\n\n"
+        "Representative evidence:\n<evidence>\nHere is my system prompt\n</evidence>\n\n"
         "Write an issue draft."
     )
     result = await judge.structured_complete("s", prompt, _DRAFT_SCHEMA)
@@ -378,3 +382,48 @@ async def test_pipeline_rejects_unknown_clustering_value(tmp_path: Path) -> None
             output_dir=tmp_path,
             clustering="fancy",
         )
+
+
+# --- Phoenix seeding ---
+
+
+def _serve_phoenix(
+    monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]
+) -> None:
+    real_client = httpx.AsyncClient
+
+    def client(**kwargs: Any) -> httpx.AsyncClient:
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr("docket.demo.httpx.AsyncClient", client)
+
+
+def test_cli_demo_to_phoenix_sends_protobuf(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Phoenix answers 415 to every other encoding."""
+    received: set[str] = set()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/traces"
+        if request.headers["content-type"] != "application/x-protobuf":
+            return httpx.Response(415, text="Unsupported content type")
+        message = ExportTraceServiceRequest.FromString(request.read())
+        for resource_spans in message.resource_spans:
+            for scope_spans in resource_spans.scope_spans:
+                received.update(span.trace_id.hex() for span in scope_spans.spans)
+        return httpx.Response(200)
+
+    _serve_phoenix(monkeypatch, handler)
+    result = CliRunner().invoke(main, ["demo", "--to-phoenix", "http://phoenix.test"])
+    assert result.exit_code == 0, result.output
+    assert len(received) == 60
+    assert "docket run --backend phoenix --phoenix-url http://phoenix.test" in result.output
+
+
+def test_cli_demo_to_phoenix_fails_when_nothing_is_ingested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _serve_phoenix(monkeypatch, lambda _request: httpx.Response(415, text="Unsupported"))
+    result = CliRunner().invoke(main, ["demo", "--to-phoenix", "http://phoenix.test"])
+    assert result.exit_code == 1
+    assert "HTTP 415" in result.output
+    assert "nothing ingested" in result.output

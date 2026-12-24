@@ -13,6 +13,28 @@ from docket.agent.subagents.poster import DedupOutcome
 from docket.models.cluster import Cluster
 from docket.models.issue import IssueDraft
 from docket.models.report import RunReport
+from docket.observability import redact
+
+
+def _blind_mode_warnings(run_report: RunReport) -> list[str]:
+    """Call out modes that errored on every trace: 0 positives there means
+    "not checked", which the frequency table alone doesn't make obvious."""
+    lines: list[str] = []
+    for ms in run_report.mode_stats:
+        if not ms.error_count or ms.positive_count or ms.negative_count:
+            continue
+        reason = next(
+            c.error
+            for r in run_report.trace_results
+            for c in r.classifications
+            if c.mode_id == ms.mode_id and c.error is not None
+        )
+        lines.append(
+            f"> **Warning:** `{ms.mode_id}` failed on every trace, so this report says "
+            f"nothing about it. First error: {' '.join(redact(reason).split())}"
+        )
+        lines.append("")
+    return lines
 
 
 def render_report(
@@ -43,6 +65,7 @@ def render_report(
     lines.append(f"- **Clusters formed**: {len(clusters)}")
     lines.append(f"- **Issues drafted**: {len(drafts)}")
     lines.append("")
+    lines.extend(_blind_mode_warnings(run_report))
 
     lines.append("## Frequency by mode")
     lines.append("")

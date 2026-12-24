@@ -54,6 +54,29 @@ def test_build_backend_cli_url_overrides_config_env() -> None:
     assert "override" in backend._base_url  # type: ignore[attr-defined]  # noqa: SLF001
 
 
+@pytest.mark.parametrize(
+    ("flag", "config_env", "expected"),
+    [
+        (None, {}, "default"),
+        (None, {"PHOENIX_PROJECT_NAME": "from-config"}, "from-config"),
+        ("from-flag", {"PHOENIX_PROJECT_NAME": "from-config"}, "from-flag"),
+    ],
+)
+def test_build_backend_phoenix_project(
+    flag: str | None, config_env: dict[str, str], expected: str
+) -> None:
+    config = Config(
+        trace_backend=MCPServerConfig(
+            type="mcp",
+            command="docket-adapter-phoenix",
+            env={"PHOENIX_URL": "http://config:6006", **config_env},
+        ),
+        rubric="x",
+    )
+    backend = build_backend(backend_name=None, config=config, phoenix_project=flag)
+    assert backend._project == expected  # type: ignore[attr-defined]  # noqa: SLF001
+
+
 def test_build_backend_requires_phoenix_url() -> None:
     with pytest.raises(ConfigError, match="PHOENIX_URL"):
         build_backend(backend_name="phoenix", config=None)

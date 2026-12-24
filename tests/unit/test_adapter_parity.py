@@ -26,58 +26,51 @@ _TRACE_ID = "parity-trace-001"
 _USER_MSG = "What is the capital of France?"
 _ASSISTANT_MSG = "The capital of France is Paris."
 _TOOL_NAME = "lookup_capital"
-_TOOL_ARGS = '{"country": "France"}'
 _TOOL_OUTPUT = "Paris"
 
 
 def _phoenix_response() -> dict[str, object]:
-    """Phoenix's GraphQL response shape for our canonical trace."""
+    """Phoenix's REST response shape for our canonical trace: span kind outside
+    the attributes, tool parameters split per key, newest span first."""
     return {
-        "data": {
-            "spans": {
-                "edges": [
-                    {
-                        "node": {
-                            "context": {"traceId": _TRACE_ID, "spanId": "phoenix-llm"},
-                            "parentId": None,
-                            "name": "completion",
-                            "startTime": "2026-05-22T00:00:00Z",
-                            "endTime": "2026-05-22T00:00:01Z",
-                            "attributes": {
-                                "openinference.span.kind": "LLM",
-                                "llm.model_name": "test-model",
-                                "llm.input_messages.0.message.role": "user",
-                                "llm.input_messages.0.message.content": _USER_MSG,
-                                "llm.output_messages.0.message.role": "assistant",
-                                "llm.output_messages.0.message.content": _ASSISTANT_MSG,
-                                "llm.token_count.total": 25,
-                            },
-                            "statusCode": "OK",
-                            "statusMessage": None,
-                            "events": [],
-                        }
-                    },
-                    {
-                        "node": {
-                            "context": {"traceId": _TRACE_ID, "spanId": "phoenix-tool"},
-                            "parentId": None,
-                            "name": _TOOL_NAME,
-                            "startTime": "2026-05-22T00:00:01Z",
-                            "endTime": "2026-05-22T00:00:02Z",
-                            "attributes": {
-                                "openinference.span.kind": "TOOL",
-                                "tool.name": _TOOL_NAME,
-                                "tool.parameters": _TOOL_ARGS,
-                                "output.value": _TOOL_OUTPUT,
-                            },
-                            "statusCode": "OK",
-                            "statusMessage": None,
-                            "events": [],
-                        }
-                    },
-                ]
-            }
-        }
+        "data": [
+            {
+                "context": {"trace_id": _TRACE_ID, "span_id": "phoenix-tool"},
+                "parent_id": None,
+                "name": _TOOL_NAME,
+                "span_kind": "TOOL",
+                "start_time": "2026-05-22T00:00:01+00:00",
+                "end_time": "2026-05-22T00:00:02+00:00",
+                "attributes": {
+                    "tool.name": _TOOL_NAME,
+                    "tool.parameters.country": "France",
+                    "output.value": _TOOL_OUTPUT,
+                },
+                "status_code": "OK",
+                "status_message": "",
+                "events": [],
+            },
+            {
+                "context": {"trace_id": _TRACE_ID, "span_id": "phoenix-llm"},
+                "parent_id": None,
+                "name": "completion",
+                "span_kind": "LLM",
+                "start_time": "2026-05-22T00:00:00+00:00",
+                "end_time": "2026-05-22T00:00:01+00:00",
+                "attributes": {
+                    "llm.model_name": "test-model",
+                    "llm.input_messages.0.message.role": "user",
+                    "llm.input_messages.0.message.content": _USER_MSG,
+                    "llm.output_messages.0.message.role": "assistant",
+                    "llm.output_messages.0.message.content": _ASSISTANT_MSG,
+                    "llm.token_count.total": 25,
+                },
+                "status_code": "OK",
+                "status_message": "",
+                "events": [],
+            },
+        ],
+        "next_cursor": None,
     }
 
 
@@ -114,16 +107,15 @@ def _phoenix_handler(_request: httpx.Request) -> httpx.Response:
     return httpx.Response(200, json=_phoenix_response())
 
 
-def _langfuse_handler(_request: httpx.Request) -> httpx.Response:
+def _langfuse_handler(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/api/public/health":
+        return httpx.Response(200, json={"status": "OK", "version": "3.0.0"})
     return httpx.Response(200, json=_langfuse_response())
 
 
 def _langsmith_response() -> dict[str, object]:
-    """LangSmith's REST response shape carrying the same logical trace.
-
-    Root run is the LLM call; the tool call lives as a child_run.
-    """
-    return {
+    """LangSmith's REST response shape carrying the same logical trace."""
+    llm = {
         "id": _TRACE_ID,
         "name": "completion",
         "run_type": "llm",
@@ -135,20 +127,20 @@ def _langsmith_response() -> dict[str, object]:
         },
         "outputs": {
             "generations": [[{"message": {"role": "assistant", "content": _ASSISTANT_MSG}}]],
-            "llm_output": {"token_usage": {"total_tokens": 25}},
         },
-        "child_runs": [
-            {
-                "id": "langsmith-tool",
-                "name": _TOOL_NAME,
-                "run_type": "tool",
-                "start_time": "2026-05-22T00:00:01Z",
-                "end_time": "2026-05-22T00:00:02Z",
-                "inputs": {"country": "France"},
-                "outputs": _TOOL_OUTPUT,
-            }
-        ],
+        "total_tokens": 25,
     }
+    tool = {
+        "id": "langsmith-tool",
+        "parent_run_ids": [_TRACE_ID],
+        "name": _TOOL_NAME,
+        "run_type": "tool",
+        "start_time": "2026-05-22T00:00:01Z",
+        "end_time": "2026-05-22T00:00:02Z",
+        "inputs": {"country": "France"},
+        "outputs": _TOOL_OUTPUT,
+    }
+    return {"items": [llm, tool], "next_cursor": None}
 
 
 def _langsmith_handler(_request: httpx.Request) -> httpx.Response:
@@ -174,6 +166,7 @@ async def test_all_three_adapters_decode_to_equal_trace_like_view() -> None:
     )
     langsmith = LangsmithAdapter(
         endpoint="http://langsmith.test",
+        project="11111111-1111-1111-1111-111111111111",
         client=httpx.AsyncClient(
             transport=httpx.MockTransport(_langsmith_handler),
             base_url="http://langsmith.test",
@@ -233,6 +226,7 @@ async def test_get_trace_preserves_span_kinds_across_all_three_adapters() -> Non
     )
     langsmith = LangsmithAdapter(
         endpoint="http://langsmith.test",
+        project="11111111-1111-1111-1111-111111111111",
         client=httpx.AsyncClient(
             transport=httpx.MockTransport(_langsmith_handler),
             base_url="http://langsmith.test",
@@ -317,27 +311,24 @@ async def test_absent_status_normalizes_to_unset_across_all_three_adapters() -> 
         return httpx.Response(
             200,
             json={
-                "data": {
-                    "spans": {
-                        "edges": [
-                            {
-                                "node": {
-                                    "context": {"traceId": _TRACE_ID, "spanId": "p-1"},
-                                    "parentId": None,
-                                    "name": "step",
-                                    "startTime": "2026-05-22T00:00:00Z",
-                                    "endTime": "2026-05-22T00:00:01Z",
-                                    "attributes": {},
-                                    # No statusCode field at all.
-                                }
-                            }
-                        ]
+                "data": [
+                    {
+                        "context": {"trace_id": _TRACE_ID, "span_id": "p-1"},
+                        "parent_id": None,
+                        "name": "step",
+                        "start_time": "2026-05-22T00:00:00+00:00",
+                        "end_time": "2026-05-22T00:00:01+00:00",
+                        "attributes": {},
+                        # No status_code field at all.
                     }
-                }
+                ],
+                "next_cursor": None,
             },
         )
 
-    def langfuse_handler(_request: httpx.Request) -> httpx.Response:
+    def langfuse_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/public/health":
+            return httpx.Response(200, json={"status": "OK", "version": "3.0.0"})
         return httpx.Response(
             200,
             json={
@@ -355,21 +346,16 @@ async def test_absent_status_normalizes_to_unset_across_all_three_adapters() -> 
             },
         )
 
-    def langsmith_handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/runs/query":
-            return httpx.Response(200, json={"runs": []})
-        return httpx.Response(
-            200,
-            json={
-                "id": _TRACE_ID,
-                "name": "step",
-                "run_type": "chain",
-                "start_time": "2026-05-22T00:00:00Z",
-                "end_time": "2026-05-22T00:00:01Z",
-                # No error / status fields.
-                "child_runs": [],
-            },
-        )
+    def langsmith_handler(_request: httpx.Request) -> httpx.Response:
+        run = {
+            "id": _TRACE_ID,
+            "name": "step",
+            "run_type": "chain",
+            "start_time": "2026-05-22T00:00:00Z",
+            "end_time": "2026-05-22T00:00:01Z",
+            # No error / status fields.
+        }
+        return httpx.Response(200, json={"items": [run], "next_cursor": None})
 
     phoenix = PhoenixAdapter(
         base_url="http://phoenix.test",
@@ -387,6 +373,7 @@ async def test_absent_status_normalizes_to_unset_across_all_three_adapters() -> 
     )
     langsmith = LangsmithAdapter(
         endpoint="http://langsmith.test",
+        project="11111111-1111-1111-1111-111111111111",
         client=httpx.AsyncClient(
             transport=httpx.MockTransport(langsmith_handler),
             base_url="http://langsmith.test",

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 from docket.errors import BackendError
 from docket.models.otlp import from_otlp, to_otlp
@@ -217,3 +218,81 @@ def test_none_attribute_round_trips() -> None:
     assert attr == {"key": "maybe", "value": {}}
     # And decoding again still yields None, not the string "None".
     assert from_otlp(re_encoded).spans[0].attributes["maybe"] is None
+
+
+def test_to_otlp_protobuf_serializes_ids_and_attributes() -> None:
+    pytest.importorskip(
+        "opentelemetry.proto.collector.trace.v1.trace_service_pb2",
+        reason="opentelemetry-proto required for OTLP protobuf export",
+    )
+    from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+        ExportTraceServiceRequest,
+    )
+
+    from docket.models.otlp import to_otlp_protobuf
+    from docket.models.trace import OpenInferenceTrace, Span
+
+    trace_id = "0123456789abcdef0123456789abcdef"  # 16 bytes
+    span_id = "fedcba9876543210"  # 8 bytes
+    trace = OpenInferenceTrace(
+        trace_id=trace_id,
+        spans=[
+            Span(
+                span_id=span_id,
+                trace_id=trace_id,
+                name="completion",
+                start_time_unix_nano=1,
+                end_time_unix_nano=2,
+                attributes={
+                    "openinference.span.kind": "LLM",
+                    "llm.token_count.total": 30,
+                },
+            )
+        ],
+    )
+
+    request = ExportTraceServiceRequest()
+    request.ParseFromString(to_otlp_protobuf(trace))
+
+    # ids land as the raw bytes the wire format requires, not the hex string ...
+    span = request.resource_spans[0].scope_spans[0].spans[0]
+    assert span.trace_id == bytes.fromhex(trace_id)
+    assert span.span_id == bytes.fromhex(span_id)
+    # ... and typed attributes survive the JSON->protobuf conversion.
+    attrs = {kv.key: kv.value for kv in span.attributes}
+    assert attrs["openinference.span.kind"].string_value == "LLM"
+    assert attrs["llm.token_count.total"].int_value == 30
+
+
+def test_to_otlp_protobuf_rejects_non_hex_ids() -> None:
+    pytest.importorskip("opentelemetry.proto.collector.trace.v1.trace_service_pb2")
+    from docket.models.otlp import to_otlp_protobuf
+    from docket.models.trace import OpenInferenceTrace, Span
+
+    trace = OpenInferenceTrace(
+        trace_id="not-hex",
+        spans=[
+            Span(
+                span_id="also-not-hex",
+                trace_id="not-hex",
+                name="x",
+                start_time_unix_nano=1,
+                end_time_unix_nano=2,
+            )
+        ],
+    )
+    # OTLP ids are bytes on the wire; non-hex ids cannot be encoded.
+    with pytest.raises(ValueError, match="non-hexadecimal"):
+        to_otlp_protobuf(trace)
+
+
+def test_to_otlp_protobuf_sets_the_phoenix_project() -> None:
+    from docket.models.otlp import to_otlp_protobuf
+    from docket.models.trace import OpenInferenceTrace, Span
+
+    ids = {"trace_id": "0af7651916cd43dd8448eb211c80319c", "span_id": "b7ad6b7169203331"}
+    span = Span(**ids, name="x", start_time_unix_nano=1, end_time_unix_nano=2)
+    trace = OpenInferenceTrace(trace_id=ids["trace_id"], spans=[span])
+    request = ExportTraceServiceRequest.FromString(to_otlp_protobuf(trace, project_name="my-app"))
+    [attribute] = request.resource_spans[0].resource.attributes
+    assert (attribute.key, attribute.value.string_value) == ("openinference.project.name", "my-app")

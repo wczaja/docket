@@ -31,17 +31,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
-from langchain_core.tools import BaseTool, tool
+from langchain_core.tools import BaseTool, InjectedToolCallId, tool
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command
 
 from docket.adapters.base import TraceBackend
 from docket.agent.report import render_report
 from docket.agent.subagents.annotator import Annotator
-from docket.agent.subagents.classifier import Classifier
+from docket.agent.subagents.classifier import Classifier, raise_if_judge_is_down
 from docket.agent.subagents.clusterer import cluster_per_mode
 from docket.agent.subagents.drafter import DEFAULT_QUEUE_DIR, draft_issues
-from docket.agent.triage import compute_run_id
+from docket.agent.triage import check_budget, compute_run_id
+from docket.detectors.llm_judge import preflight_judge_models
+from docket.errors import BackendError
 from docket.llm.base import ModelProvider
 from docket.llm.embeddings import EmbeddingProvider
 from docket.models.classification import Classification
@@ -94,6 +96,8 @@ class _AgentState:
     write_annotations: bool
     batch_size: int = 1
     concurrency: int = 8
+    max_traces: int | None = None
+    max_estimated_cost_usd: float | None = None
 
     since: datetime | None = None
     until: datetime | None = None
@@ -124,6 +128,8 @@ def build_triage_agent(
     concurrency: int = 8,
     agent_model: str = DEFAULT_AGENT_MODEL,
     backend_id: str = "phoenix",
+    max_traces: int | None = None,
+    max_estimated_cost_usd: float | None = None,
 ) -> tuple[CompiledStateGraph, _AgentState]:  # type: ignore[type-arg]
     """Construct a deepagents CompiledStateGraph that runs the Phase 5 pipeline.
 
@@ -133,8 +139,10 @@ def build_triage_agent(
     `backend_id` feeds the deterministic run_id (design §4.2); pass the
     resolved backend label so deep-agent runs upsert against the same
     annotations as deterministic-pipeline runs. Defaults to "phoenix" for
-    back-compat.
+    back-compat. `max_traces` and `max_estimated_cost_usd` stop the run before
+    any trace is fetched, as in the pipeline.
     """
+    preflight_judge_models(rubric)
     rubric_version = f"{rubric.metadata.name}@{rubric.metadata.version}"
     final_run_id = run_id or compute_run_id(
         backend_id=backend_id,
@@ -152,6 +160,8 @@ def build_triage_agent(
         write_annotations=write_annotations,
         batch_size=batch_size,
         concurrency=concurrency,
+        max_traces=max_traces,
+        max_estimated_cost_usd=max_estimated_cost_usd,
         since=since,
         until=until,
         started_at=datetime.now(tz=since.tzinfo),
@@ -180,7 +190,7 @@ def _build_tools(state: _AgentState) -> list[BaseTool]:
 
     @tool
     async def list_traces(
-        tool_call_id: Annotated[str, "InjectedToolCallId"],
+        tool_call_id: Annotated[str, InjectedToolCallId],
     ) -> Command[None]:
         """List traces in the configured time window. Stores them in /traces/manifest.json."""
         assert state.since is not None
@@ -199,7 +209,7 @@ def _build_tools(state: _AgentState) -> list[BaseTool]:
 
     @tool
     async def classify_traces(
-        tool_call_id: Annotated[str, "InjectedToolCallId"],
+        tool_call_id: Annotated[str, InjectedToolCallId],
     ) -> Command[None]:
         """Run every mode against every listed trace. Stores summary in vfs."""
         if not state.trace_ids:
@@ -207,6 +217,14 @@ def _build_tools(state: _AgentState) -> list[BaseTool]:
                 tool_call_id,
                 content="No traces to classify. Call list_traces first or skip ahead.",
             )
+        check_budget(
+            len(state.trace_ids),
+            rubric=state.rubric,
+            llm_provider=state.llm_provider,
+            batch_size=state.batch_size,
+            max_traces=state.max_traces,
+            max_estimated_cost_usd=state.max_estimated_cost_usd,
+        )
         # Fetch the traces. Per-trace fetch failures are contained (design
         # §4.4: log, skip, report) instead of aborting the whole run --
         # mirroring the deterministic pipeline.
@@ -225,6 +243,10 @@ def _build_tools(state: _AgentState) -> list[BaseTool]:
                 len(state.fetch_failures),
                 len(state.trace_ids),
             )
+        if not state.traces:
+            raise BackendError(
+                f"no traces could be fetched from backend (all {len(state.trace_ids)} failed)"
+            )
         classifier = Classifier(
             state.llm_provider,
             batch_size=state.batch_size,
@@ -238,6 +260,7 @@ def _build_tools(state: _AgentState) -> list[BaseTool]:
         flat: list[Classification] = []
         for items in results.values():
             flat.extend(items)
+        raise_if_judge_is_down(flat, state.rubric)
         state.classifications = flat
         positive = sum(1 for c in flat if c.positive and c.error is None)
         errors = sum(1 for c in flat if c.error is not None)
@@ -273,7 +296,7 @@ def _build_tools(state: _AgentState) -> list[BaseTool]:
 
     @tool
     async def annotate_classifications(
-        tool_call_id: Annotated[str, "InjectedToolCallId"],
+        tool_call_id: Annotated[str, InjectedToolCallId],
     ) -> Command[None]:
         """Write positive classifications back to the backend (idempotent on run_id+mode+trace)."""
         if not state.write_annotations:
@@ -299,7 +322,7 @@ def _build_tools(state: _AgentState) -> list[BaseTool]:
 
     @tool
     async def cluster_classifications(
-        tool_call_id: Annotated[str, "InjectedToolCallId"],
+        tool_call_id: Annotated[str, InjectedToolCallId],
     ) -> Command[None]:
         """Cluster positive classifications per mode via HDBSCAN."""
         if not state.classifications:
@@ -327,7 +350,7 @@ def _build_tools(state: _AgentState) -> list[BaseTool]:
 
     @tool
     async def draft_issues_tool(
-        tool_call_id: Annotated[str, "InjectedToolCallId"],
+        tool_call_id: Annotated[str, InjectedToolCallId],
     ) -> Command[None]:
         """Draft one issue per cluster via LLM. Files land in the queue dir + /drafts/."""
         if not state.clusters:
@@ -355,7 +378,7 @@ def _build_tools(state: _AgentState) -> list[BaseTool]:
 
     @tool
     async def write_report(
-        tool_call_id: Annotated[str, "InjectedToolCallId"],
+        tool_call_id: Annotated[str, InjectedToolCallId],
     ) -> Command[None]:
         """Assemble the markdown report. Stored at /report.md (design §4.2)."""
         run_report = _materialize_run_report(state)

@@ -29,8 +29,16 @@ class DetectionError(DocketError):
     """A detector failed to evaluate a trace."""
 
 
+class UnreadableTraceError(DetectionError):
+    """A trace has no text for an LLM judge to read. Retrying can't help."""
+
+
 class BackendError(DocketError):
     """A trace backend adapter failed."""
+
+
+class WindowTooLargeError(BackendError):
+    """A time window holds more traces than the adapter will list in one go."""
 
 
 class TrackerError(DocketError):
@@ -38,4 +46,13 @@ class TrackerError(DocketError):
 
 
 class BudgetExceededError(DocketError):
-    """A run exceeded the configured `max_traces_per_run` cap."""
+    """A run would exceed `max_traces_per_run` or `max_estimated_cost_usd`.
+
+    `trace_count` is the size of the refused run and `allowed_traces` is how many
+    of those traces the budget covers.
+    """
+
+    def __init__(self, message: str, *, trace_count: int = 0, allowed_traces: int = 0) -> None:
+        super().__init__(message)
+        self.trace_count = trace_count
+        self.allowed_traces = allowed_traces

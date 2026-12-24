@@ -145,11 +145,12 @@ def test_per_mode_model_override_changes_estimate() -> None:
     )
     overridden = estimate_cost(
         trace_count=100,
-        rubric=_rubric([_judge_mode("judge-a", model="claude-opus-4-7")]),
+        # Rubrics name models by URI; this used to be priced as the default model.
+        rubric=_rubric([_judge_mode("judge-a", model="anthropic:claude-opus-4-7")]),
         model="claude-haiku-4-5-20251001",
     )
-    # Opus is 15× Haiku on both input and output rates.
-    assert overridden.estimated_usd == pytest.approx(15 * base.estimated_usd, rel=1e-6)
+    # Opus 4.7 is 5× Haiku 4.5 on both input and output rates.
+    assert overridden.estimated_usd == pytest.approx(5 * base.estimated_usd, rel=1e-6)
 
 
 def test_per_mode_override_in_composite_priced_with_own_model() -> None:
@@ -166,7 +167,9 @@ def test_per_mode_override_in_composite_priced_with_own_model() -> None:
     assert overridden.estimated_usd > base.estimated_usd
 
 
-def test_unknown_per_mode_override_falls_back_to_default_model() -> None:
+def test_unknown_per_mode_override_falls_back_to_default_model(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     base = estimate_cost(
         trace_count=10,
         rubric=_rubric([_judge_mode("judge-a")]),
@@ -178,6 +181,7 @@ def test_unknown_per_mode_override_falls_back_to_default_model() -> None:
         model="claude-haiku-4-5-20251001",
     )
     assert fallback.estimated_usd == pytest.approx(base.estimated_usd, rel=1e-9)
+    assert "no pricing entry for model 'some-unpriced-model'" in caplog.text
 
 
 def test_estimate_unknown_model_raises_with_hint() -> None:

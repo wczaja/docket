@@ -19,6 +19,7 @@ import openai
 
 from docket.errors import CredentialError, DetectionError
 from docket.llm.base import ModelProvider
+from docket.observability.redact import redact
 
 DEFAULT_OPENAI_MODEL = "gpt-4o-mini"
 _DEFAULT_MAX_RETRIES = 6
@@ -79,6 +80,11 @@ class OpenAIProvider(ModelProvider):
                     },
                 },
             )
+        except (openai.AuthenticationError, openai.PermissionDeniedError) as e:
+            raise CredentialError(
+                f"OpenAI rejected the API key for model {self.model!r} "
+                f"(status={e.status_code}): {redact(str(e))}"
+            ) from e
         except openai.APIStatusError as e:
             raise DetectionError(f"OpenAI API error (status={e.status_code}): {e}") from e
         except openai.APIConnectionError as e:

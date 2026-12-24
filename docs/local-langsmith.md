@@ -40,16 +40,18 @@ trace_backend:
 | ----------------------- | -------------------------------------- | -------- |
 | `LANGSMITH_API_KEY`     | (none)                                 | yes      |
 | `LANGSMITH_ENDPOINT`    | `https://api.smith.langchain.com`      | no       |
-| `LANGSMITH_PROJECT`     | (none — lists all projects' root runs) | no       |
+| `LANGSMITH_PROJECT`     | `default` (docket reads one project)   | no       |
 
 ## 3. What lands where
 
-- **Read** — `docket run --backend langsmith` queries
-  `/api/v1/runs/query` for root runs in the time window, then fetches each
-  one with its `child_runs` via `/api/v1/runs/{id}`. The adapter walks the
-  run tree and produces an `OpenInferenceTrace` with spans keyed off
-  `run_type` (`llm` → LLM, `tool` → TOOL, `retriever` → RETRIEVER,
-  `embedding` → EMBEDDING, `chain`/`parser` → CHAIN, `agent` → AGENT).
+- **Read** — `docket run --backend langsmith` lists the traces that started
+  in the time window with `POST /api/v2/traces/query`, then reads every run
+  of each one with `GET /api/v2/traces/{trace_id}/runs`. It produces an
+  `OpenInferenceTrace` with spans keyed off `run_type` (`llm` → LLM,
+  `tool` → TOOL, `retriever` → RETRIEVER, `embedding` → EMBEDDING,
+  `chain`/`parser` → CHAIN, `agent` → AGENT). Self-hosted LangSmith needs
+  version 0.16 or later for these endpoints. The older `/api/v1/runs`
+  endpoints are not used: LangSmith shuts them down in February 2027.
 - **Write** — `--annotate` posts feedback objects to `/api/v1/feedback` with
   `key=docket:<mode_id>`, `value=positive|negative`, `score=confidence`,
   and `extra` carrying `run_id` + `rubric_version` + `idempotency_key`.
@@ -61,7 +63,7 @@ trace_backend:
 - Unit tests run against `httpx.MockTransport` — no live LangSmith needed for
   `pytest`.
 - `tests/unit/test_adapter_parity.py` proves that the same canonical logical
-  trace, encoded for all three adapters' API shapes (Phoenix GraphQL,
+  trace, encoded for all three adapters' API shapes (Phoenix REST,
   Langfuse REST, LangSmith REST), decodes to **equal `TraceLike` views**
   through every adapter. This is the §7 Phase 7 acceptance bar.
 

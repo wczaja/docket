@@ -78,5 +78,21 @@ def test_clear_queue_removes_only_queued(tmp_path: Path) -> None:
     assert (tmp_path / POSTED_SUBDIR / "c1.json").exists()
 
 
+def test_clear_queue_leaves_other_files_alone(tmp_path: Path) -> None:
+    """`--queue-dir .` used to delete every JSON file in the project."""
+    others = {
+        "package.json": '{"name": "app"}',
+        "tsconfig.json": "{}",
+        "tsconfig.md": "notes",
+        "broken.json": "{",
+        "list.json": "[]",
+    }
+    for name, text in others.items():
+        (tmp_path / name).write_text(text)
+    _write_queue_files(tmp_path, _draft("c1"))
+    assert clear_queue(tmp_path) == 1
+    assert {p.name: p.read_text() for p in tmp_path.iterdir()} == others
+
+
 def test_clear_missing_dir_is_zero(tmp_path: Path) -> None:
     assert clear_queue(tmp_path / "nope") == 0

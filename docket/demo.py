@@ -42,7 +42,7 @@ from docket.errors import BackendError
 from docket.llm.base import ModelProvider
 from docket.llm.embeddings import EmbeddingProvider
 from docket.models.classification import Annotation
-from docket.models.otlp import to_otlp
+from docket.models.otlp import to_otlp_protobuf
 from docket.models.trace import OpenInferenceTrace
 
 DEMO_BACKEND_ID = "demo"
@@ -266,7 +266,9 @@ class DemoJudgeProvider(ModelProvider):
         mode_name = _search(r"Mode name: (.+)", user) or mode_id
         severity = _search(r"Severity: (\w+)", user) or "unknown"
         size = _search(r"Cluster size: (\d+)", user) or "?"
-        evidence = _search(r"Representative evidence:\n---\n(.*?)\n---", user, flags=re.DOTALL)
+        evidence = _search(
+            r"Representative evidence:\n<evidence>\n(.*?)\n</evidence>", user, flags=re.DOTALL
+        )
         title = _DRAFT_TITLES.get(mode_id, f"{mode_name}: {size} similar failures").format(n=size)
         next_step = _DRAFT_NEXT_STEPS.get(
             mode_id,
@@ -397,8 +399,11 @@ class DemoEmbeddingProvider(EmbeddingProvider):
 async def ingest_to_phoenix(
     phoenix_url: str,
     cases: list[TraceCase] | None = None,
+    *,
+    project_name: str | None = None,
 ) -> tuple[int, list[str]]:
-    """POST the demo fixture to a Phoenix OTLP HTTP endpoint.
+    """POST the demo fixture to a Phoenix OTLP HTTP endpoint, as protobuf
+    (Phoenix rejects OTLP JSON with a 415).
 
     Returns `(ingested_count, failure_messages)`. Mirrors
     `scripts/ingest_acceptance_traces.py`, packaged so `docket demo
@@ -411,8 +416,8 @@ async def ingest_to_phoenix(
             try:
                 response = await client.post(
                     "/v1/traces",
-                    json=to_otlp(trace),
-                    headers={"content-type": "application/json"},
+                    content=to_otlp_protobuf(trace, project_name=project_name),
+                    headers={"content-type": "application/x-protobuf"},
                 )
             except httpx.HTTPError as e:
                 failures.append(f"{label}: {e}")

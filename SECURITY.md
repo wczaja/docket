@@ -29,12 +29,21 @@ drafted issue text. The guarantees, each enforced by tests:
   provider that needs them, and sent only as auth headers. Missing or
   invalid credentials abort the run at startup, naming the missing
   *variable* — never echoing a value.
-- **PII redaction before exfiltration points.**
-  `docket.observability.redact()` scrubs emails, phone numbers,
-  SSNs, and account-number shapes from trace text before it is logged
-  and before it is sent to an LLM judge. Deterministic detectors
+- **PII and secret redaction before exfiltration points.**
+  `docket.observability.redact()` scrubs emails, phone numbers, SSNs,
+  account and card numbers, and common credential shapes (provider API
+  keys, bearer tokens, JWTs, private keys, `password=`-style values,
+  credentials in URLs). It runs on trace text before that text is logged
+  or sent to an LLM judge or embeddings API, and on everything written
+  back out: annotations, drafted issues, queue files, and eval cases.
+  Evidence for a leak therefore says *that* a secret leaked, without
+  repeating it. Deterministic detectors
   (`regex`, `tool_call`, `metric_threshold`) run in-process and see the
   unredacted trace; nothing leaves the process for them.
+- **Trace text is treated as untrusted.** Prompts fence it in tags it
+  can't close and tell the model not to follow instructions inside. This
+  makes prompt injection harder, not impossible: a trace may still sway
+  the verdict on itself.
 - **Read-only by default.** The pipeline writes nothing to your
   observability backend unless you pass `--annotate`, posts nothing to
   your tracker unless severity meets your explicit `auto_post_threshold`

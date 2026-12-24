@@ -271,6 +271,47 @@ def test_apply_markdown_edits_recovers_title_and_body() -> None:
     assert "docket:provenance" in new.body
 
 
+_SECTIONED_BODY = """Intro.
+
+## Description
+
+What the agent did.
+
+## Evidence
+
+- one
+
+## Member traces
+
+A section the drafter wrote.
+
+## Suggested fix
+
+Do this instead."""
+
+
+def test_saving_without_edits_changes_nothing() -> None:
+    """Everything after the body's first `##` heading used to be dropped."""
+    prov = IssueProvenance.parse_from_body(_make_draft().body)
+    assert prov is not None
+    draft = _make_draft().model_copy(
+        update={"body": f"{_SECTIONED_BODY}\n\n{prov.to_html_comment()}"}
+    )
+    assert _apply_markdown_edits(draft, draft.to_markdown()) == draft
+
+
+def test_body_is_kept_whole_when_the_member_traces_are_deleted() -> None:
+    draft = _make_draft()
+    text = "# T\n\n## Description\n\nIntro.\n\n## Evidence\n\n- one\n"
+    assert _apply_markdown_edits(draft, text).body.startswith("Intro.\n\n## Evidence\n\n- one")
+
+
+def test_blank_title_keeps_the_original() -> None:
+    draft = _make_draft()
+    text = draft.to_markdown().replace(f"# {draft.title}", "# ", 1)
+    assert _apply_markdown_edits(draft, text).title == draft.title
+
+
 def test_apply_markdown_edits_preserves_provenance_when_operator_strips_it() -> None:
     draft = _make_draft()
     edited_md = "# Some new title\n\n## Description\n\nA shorter body without provenance.\n"

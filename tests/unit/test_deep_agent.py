@@ -7,15 +7,19 @@ We test:
   - `extract_report_markdown` handles deepagents' FileData shape.
   - `build_triage_agent` calls `create_deep_agent` with our tools + prompt.
 
-We do NOT test the agent's LLM-driven planning loop -- that's the gated
-integration test in C2. Here we drive the tools directly to verify
-behavior + state mutations without paying for LLM calls.
+Most tests drive the tools directly, without paying for LLM calls. One runs
+the real agent graph with a scripted planner in place of the LLM.
 """
 
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
+
+import pytest
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 
 from docket.adapters.base import TraceBackend
 from docket.agent.deep_agent import (
@@ -26,6 +30,7 @@ from docket.agent.deep_agent import (
     build_triage_agent,
     extract_report_markdown,
 )
+from docket.errors import BackendError, BudgetExceededError, DetectionError
 from docket.llm.base import ModelProvider
 from docket.llm.embeddings import EmbeddingProvider
 from docket.models.classification import Annotation
@@ -137,8 +142,10 @@ def _state(
 
 
 async def _invoke(tool: Any, **kwargs: object) -> Any:
-    """Invoke a langchain @tool function with the InjectedToolCallId arg."""
-    return await tool.ainvoke({"tool_call_id": "tcid-1", **kwargs})
+    """Invoke a langchain @tool the way the agent graph does: with a tool call."""
+    return await tool.ainvoke(
+        {"type": "tool_call", "name": tool.name, "args": kwargs, "id": "tcid-1"}
+    )
 
 
 async def test_list_traces_tool_populates_state(tmp_path: Path) -> None:
@@ -310,3 +317,100 @@ def test_build_triage_agent_calls_create_deep_agent(tmp_path: Path) -> None:
     }
     assert state.run_id  # deterministic value computed
     assert len(state.run_id) == 16
+
+
+class _ScriptedPlanner(BaseChatModel):
+    """Calls the tools in order, with the arguments their schemas ask for: none."""
+
+    steps: list[str]
+    turn: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "scripted"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> Any:
+        for tool in tools:
+            if getattr(tool, "name", None) in self.steps:
+                assert tool.tool_call_schema.model_json_schema().get("properties", {}) == {}
+        return self
+
+    def _generate(self, messages: Any, *args: Any, **kwargs: Any) -> ChatResult:
+        message = AIMessage(content="done")
+        if self.turn < len(self.steps):
+            call = {"name": self.steps[self.turn], "args": {}, "id": f"call-{self.turn}"}
+            message = AIMessage(content="", tool_calls=[call])
+        self.turn += 1
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+async def _run_agent(rubric: Rubric, tmp_path: Path, **options: Any) -> tuple[str, _AgentState]:
+    planner = _ScriptedPlanner(
+        steps=[
+            "list_traces",
+            "classify_traces",
+            "cluster_classifications",
+            "draft_issues_tool",
+            "write_report",
+        ]
+    )
+    agent, state = build_triage_agent(
+        rubric=rubric,
+        llm_provider=options.pop("llm_provider", _MockLLMProvider()),
+        embedding_provider=_MockEmbeddingProvider(),
+        since=datetime(2026, 5, 22, tzinfo=UTC),
+        until=datetime(2026, 5, 22, 1, 0, tzinfo=UTC),
+        output_dir=tmp_path,
+        agent_model=planner,  # type: ignore[arg-type]
+        backend=options.pop(
+            "backend", _FakeBackend({f"t-{i}": _trace(f"t-{i}", "hello") for i in range(4)})
+        ),
+        **options,
+    )
+    final = await agent.ainvoke({"messages": [HumanMessage(content="go")]})
+    return extract_report_markdown(final), state
+
+
+async def test_real_agent_graph_runs_the_whole_workflow(tmp_path: Path) -> None:
+    """Every tool call used to be rejected: the tools asked the model for a
+    `tool_call_id`, which only the graph knows."""
+    report, state = await _run_agent(_rubric(), tmp_path)
+    assert "Traces processed**: 4" in report
+    assert len(state.clusters) == len(state.drafts) == 1
+
+
+async def test_agent_mode_enforces_the_budgets(tmp_path: Path) -> None:
+    with pytest.raises(BudgetExceededError, match="max_traces_per_run=3"):
+        await _run_agent(_rubric(), tmp_path, max_traces=3)
+
+
+class _BrokenLLMProvider(_MockLLMProvider):
+    async def structured_complete(
+        self, system: str, user: str, schema: dict[str, Any]
+    ) -> dict[str, Any]:
+        raise RuntimeError("model not found")
+
+
+async def test_agent_mode_fails_when_the_judge_never_works(tmp_path: Path) -> None:
+    rubric = _rubric().model_copy(
+        update={
+            "modes": [
+                Mode(
+                    id="judged",
+                    severity="low",
+                    detection=Detection(type="llm_judge", prompt="Is it rude?"),
+                )
+            ]
+        }
+    )
+    with pytest.raises(DetectionError, match="Every LLM-judge classification failed"):
+        await _run_agent(rubric, tmp_path, llm_provider=_BrokenLLMProvider())
+
+
+async def test_agent_mode_fails_when_no_trace_can_be_read(tmp_path: Path) -> None:
+    class Unreadable(_FakeBackend):
+        async def get_trace(self, trace_id: str) -> OpenInferenceTrace:
+            raise BackendError("gone")
+
+    with pytest.raises(BackendError, match="no traces could be fetched"):
+        await _run_agent(_rubric(), tmp_path, backend=Unreadable({"t-1": _trace("t-1", "hello")}))

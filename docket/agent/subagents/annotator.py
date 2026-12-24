@@ -17,6 +17,7 @@ from typing import Any
 from docket.adapters.base import TraceBackend
 from docket.errors import BackendError
 from docket.models.classification import Annotation, Classification
+from docket.observability import redact_value
 from docket.rubric.spec import Mode, Rubric
 
 
@@ -64,7 +65,9 @@ class Annotator:
         return written
 
     def _to_annotation(self, c: Classification, mode: Mode) -> Annotation:
-        extra = c.extra or {}
+        # A detector's evidence quotes the trace verbatim (a leak-hunting regex
+        # reports the leak itself), so scrub it before it is written anywhere.
+        extra = redact_value(c.extra or {})
         return Annotation(
             trace_id=c.trace_id,
             run_id=self._run_id,

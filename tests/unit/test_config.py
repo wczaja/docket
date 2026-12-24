@@ -1,9 +1,13 @@
+import re
 from pathlib import Path
 
 import pytest
 
 from docket.config import Config
 from docket.errors import ConfigError
+
+_REPO = Path(__file__).parents[2]
+_MINIMAL = "trace_backend:\n  type: mcp\n  command: docket-adapter-phoenix\nrubric: x\n"
 
 
 def test_config_loads_minimal(tmp_path: Path) -> None:
@@ -122,3 +126,76 @@ def test_config_unset_env_reference_raises(tmp_path: Path, monkeypatch: pytest.M
     )
     with pytest.raises(ConfigError, match="AT_TEST_MISSING"):
         Config.from_yaml(cfg_path)
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        # This used to load, with no cost cap at all.
+        (
+            _MINIMAL + "max_estimated_cost: 5\n",
+            "`max_estimated_cost` is not a docket setting. Did you mean `max_estimated_cost_usd`?",
+        ),
+        (
+            _MINIMAL.replace("command:", "commnad: x\n  command:"),
+            "`trace_backend.commnad` is not a docket setting. Did you mean `command`?",
+        ),
+        (_MINIMAL + "zzz: 1\n", "`zzz` is not a docket setting.\n"),
+        (_MINIMAL.replace("rubric: x\n", ""), "`rubric`: Field required"),
+    ],
+)
+def test_config_rejects_unknown_and_missing_keys(tmp_path: Path, text: str, message: str) -> None:
+    path = tmp_path / "docket.yaml"
+    path.write_text(text)
+    with pytest.raises(ConfigError) as excinfo:
+        Config.from_yaml(path)
+    assert message in f"{excinfo.value}\n"
+
+
+def test_config_error_does_not_show_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MY_TOKEN", "s3cr3t-value")
+    path = tmp_path / "docket.yaml"
+    path.write_text(_MINIMAL + "github_token: ${MY_TOKEN}\ntracker: ${MY_TOKEN}\n")
+    with pytest.raises(ConfigError, match="github_token") as excinfo:
+        Config.from_yaml(path)
+    assert "s3cr3t" not in str(excinfo.value)
+
+
+def test_example_config_loads_without_any_setup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    config = Config.from_yaml(_REPO / "docket.example.yaml")
+    assert config.trace_backend.env == {"PHOENIX_URL": "http://localhost:6006"}
+
+
+def test_commented_settings_in_the_example_config_are_valid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "t")
+    text = (_REPO / "docket.example.yaml").read_text()
+    path = tmp_path / "docket.yaml"
+    path.write_text(re.sub(r"^# (?=(tracker|max_estimated_cost_usd):|  )", "", text, flags=re.M))
+    config = Config.from_yaml(path)
+    assert config.max_estimated_cost_usd == 25.0
+    assert config.tracker is not None
+    assert config.tracker.env.keys() == {"GITHUB_TOKEN", "GITHUB_OWNER", "GITHUB_REPO"}
+
+
+def test_configs_in_the_docs_are_valid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    checked = 0
+    for doc in sorted((_REPO / "docs").glob("*.md")):
+        for block in re.findall(r"^```yaml\n(.*?)^```", doc.read_text(), flags=re.M | re.S):
+            if not re.search(r"^(trace_backend|tracker):", block, flags=re.M):
+                continue
+            for name in re.findall(r"\$\{(\w+)\}", block):
+                monkeypatch.setenv(name, "x")
+            for key, line in (
+                ("trace_backend", _MINIMAL.partition("rubric")[0]),
+                ("rubric", "rubric: x\n"),
+            ):
+                if not re.search(rf"^{key}:", block, flags=re.M):
+                    block += line
+            path = tmp_path / "docket.yaml"
+            path.write_text(block)
+            Config.from_yaml(path)
+            checked += 1
+    assert checked >= 6

@@ -111,9 +111,9 @@ docket run --backend phoenix --phoenix-url http://localhost:6006 \
 
 | Backend | Flags (config-env equivalent in parentheses) |
 |---|---|
-| phoenix | `--phoenix-url` (`PHOENIX_URL`, required), `--phoenix-api-key` (`PHOENIX_API_KEY`) |
+| phoenix | `--phoenix-url` (`PHOENIX_URL`, required), `--phoenix-api-key` (`PHOENIX_API_KEY`), `--phoenix-project` (`PHOENIX_PROJECT_NAME`, default `default`) |
 | langfuse | `--langfuse-host` (`LANGFUSE_HOST`, required), `--langfuse-public-key`, `--langfuse-secret-key` |
-| langsmith | `--langsmith-api-key` (`LANGSMITH_API_KEY`, required), `--langsmith-endpoint` (default `https://api.smith.langchain.com`), `--langsmith-project` |
+| langsmith | `--langsmith-api-key` (`LANGSMITH_API_KEY`, required), `--langsmith-endpoint` (default `https://api.smith.langchain.com`), `--langsmith-project` (default `default`) |
 | demo | none — the bundled in-memory synthetic fixture (see `docket demo`) |
 
 ### Tracker selection (optional; omit to queue drafts locally)
@@ -159,7 +159,7 @@ docket run --backend phoenix --phoenix-url http://localhost:6006 \
 | `--sample N` | off | Classify only N traces sampled from the window, seeded by `run_id` (re-runs sample identically) |
 | `--strategy {uniform|stratified|errors-only}` | `uniform` | `errors-only` pushes a root-error filter down to the backend; `stratified` allocates equally across strata |
 | `--stratify-by {status|latency_bucket|tag:<key>}` | — | Required with `--strategy stratified`; an unusable key aborts loudly |
-| `--checkpoint/--no-checkpoint` | off | Write per-trace sentinels; on re-run with the same `run_id`, skip already-classified traces. Requires backend write access |
+| `--checkpoint/--no-checkpoint` | off | Write per-trace sentinels once issues are drafted; on re-run with the same `run_id`, skip traces that already have one. Requires backend write access |
 | `--dry-run` | off | Same listing/filter/sample/checkpoint/budget computation as a real run, prints the cost estimate + both gate statuses, executes nothing. **Exit code is non-zero iff the real run would abort** — usable as a CI preflight gate |
 
 ### Execution mode and observability
@@ -167,7 +167,7 @@ docket run --backend phoenix --phoenix-url http://localhost:6006 \
 | Flag | Default | Meaning |
 |---|---|---|
 | `--agent/--no-agent` | off | Route through the planning-LLM harness instead of the deterministic pipeline (exploratory use; deterministic is the production model) |
-| `--instrument-to URL` | off | Emit the triage run's own OpenInference spans via OTLP to this endpoint (e.g. a local Phoenix at `http://localhost:6006`) |
+| `--instrument-to URL` | off | Emit the triage run's own OpenInference spans via OTLP to this endpoint (e.g. a local Phoenix at `http://localhost:6006`). `/v1/traces` is added to a URL without a path; port 4317 uses gRPC |
 | `-v` / `-vv`, `-q` | info | Log verbosity (stderr) |
 
 ### Exit codes
@@ -200,16 +200,27 @@ docket serve --interval 1h --config docket.yaml --annotate --checkpoint
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--interval DURATION` | `1h` | Cadence. Tick *i* processes `[last successful tick's end, now]`; the first tick processes the trailing interval. Consecutive windows tile exactly — no gaps, no overlap |
+| `--interval DURATION` | `1h` | Cadence. Tick *i* processes `[last successful tick's end, now]`; the very first tick processes the trailing interval. Consecutive windows tile exactly — no gaps, no overlap |
+| `--resume/--no-resume` | resume | Start where the last `serve` with this backend, config path, and rubric stopped, so a restart leaves no gap. `--no-resume` starts with the trailing interval instead |
 | `--max-ticks N` | unlimited | Exit after N ticks (supervised schedulers, smoke tests) |
 
-Failure semantics: a failed tick logs the error and does **not** advance
-the window — the next tick retries the union, so no traces are silently
-dropped (a persistently failing window will eventually hit the trace cap
-loudly; that's intentional). Config and credential errors exit
-immediately with code 1. Stop with Ctrl-C / SIGTERM. Each tick gets a
+Failure semantics: a failed tick logs the error, whatever it was, and
+does **not** advance the window — the next tick retries the union, so no
+traces are silently dropped. Config and credential errors exit
+immediately with code 1. Stop with Ctrl-C / SIGTERM. Each window gets a
 fresh window-derived `run_id`, so annotations and tracker dedup behave
 exactly as if cron invoked `run`.
+
+Oversized windows: `--max-traces` and `max_estimated_cost_usd` apply to
+every tick. When a window exceeds them, the tick splits it, processes as
+much as the budget covers (oldest first), and leaves the rest for later
+ticks, logging how far behind it is. If even one second of traffic
+exceeds the budget, that second is sampled down to it, with an error in
+the log.
+
+The position is saved after every processed window in
+`<queue dir>/serve/`. Keep the queue directory on a persistent volume if
+the daemon runs in a container.
 
 ---
 
@@ -250,7 +261,7 @@ purely by environment variables — see [mcp-servers.md](mcp-servers.md)
 for the tool contracts):
 
 ```
-docket-adapter-phoenix     PHOENIX_URL (required), PHOENIX_API_KEY, PHOENIX_MAX_LIST_PAGES
+docket-adapter-phoenix     PHOENIX_URL (required), PHOENIX_API_KEY, PHOENIX_PROJECT_NAME, PHOENIX_MAX_LIST_PAGES
 docket-adapter-langfuse    LANGFUSE_HOST (required), LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_MAX_LIST_PAGES
 docket-adapter-langsmith   LANGSMITH_API_KEY (required), LANGSMITH_ENDPOINT, LANGSMITH_PROJECT, LANGSMITH_MAX_LIST_PAGES
 docket-adapter-jira        JIRA_HOST + JIRA_PROJECT (required), JIRA_EMAIL + JIRA_API_TOKEN or JIRA_PAT, JIRA_DEPLOYMENT, JIRA_MAX_LIST_PAGES
