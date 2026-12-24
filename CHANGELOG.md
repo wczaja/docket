@@ -72,9 +72,23 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Annotations on LangSmith send the project ID, which it now requires.
 - A LangSmith or Langfuse window with over 5,000 traces is an error (or is
   split by `docket serve`), not a short list.
+- **`--agent` works.** Its tools asked the model for an internal ID that the
+  model can't know, so every tool call failed. Agent mode also obeys
+  `max_traces_per_run` and `max_estimated_cost_usd` now, and fails when the
+  judge never works or no trace can be read.
+- **`--review` keeps the whole issue.** Saving a draft, even without an
+  edit, dropped everything after the first `##` heading in its body.
+- **`docket queue clear` deletes only docket's drafts.** It deleted every
+  `.json` file in `--queue-dir`, with the `.md` file of the same name.
+- **`--instrument-to` works on a fresh install.** It crashed with a `wrapt`
+  error, would not have traced OpenAI calls, and sent gRPC to the
+  documented `http://localhost:6006`. Its banner no longer precedes the
+  report on stdout, and spans are sent in the background.
 
 ### Changed
 
+- Minimum SDK versions are now `anthropic` 0.84 and `openai` 1.69, which
+  the tracing packages for `--instrument-to` need.
 - **LangSmith uses its v2 API**, because the v1 endpoints shut down in
   February 2027. Self-hosted LangSmith needs 0.16 or later. docket reads
   one project, `default` unless `--langsmith-project` is set; it used to

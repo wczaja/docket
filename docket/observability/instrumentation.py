@@ -17,6 +17,7 @@ and CI runs don't try to reach a Phoenix that isn't there.
 
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from docket.errors import ConfigError
 
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 
 DEFAULT_INSTRUMENTATION_ENDPOINT = "http://localhost:6006"
 DEFAULT_PROJECT_NAME = "docket"
+_OTLP_GRPC_PORT = 4317
 
 
 @contextmanager
@@ -40,9 +42,11 @@ def configure_instrumentation(
     The instrumentation imports are lazy so a CLI run without
     `--instrument-to` doesn't pull in the heavy transitive deps. When the
     operator explicitly asked for instrumentation but the packages are
-    missing or broken, that's raised as a ConfigError — silently running
-    uninstrumented would hide the misconfiguration. On enter, returns the
-    tracer provider so callers can attach custom spans if they want.
+    missing, broken, or don't support the installed SDK, that's raised as a
+    ConfigError — silently running uninstrumented would hide the
+    misconfiguration. On enter, returns the tracer provider so callers can
+    attach custom spans if they want. On exit, sends the spans that are
+    still waiting.
     """
     try:
         from openinference.instrumentation.anthropic import AnthropicInstrumentor
@@ -56,21 +60,59 @@ def configure_instrumentation(
         ) from e
 
     tracer_provider = register(
-        endpoint=endpoint,
+        endpoint=_traces_endpoint(endpoint),
         project_name=project_name,
+        batch=True,  # otherwise every span blocks the event loop while it is sent
+        set_global_tracer_provider=False,  # it is shut down below
+        verbose=False,  # the banner would go to stdout, ahead of the report
     )
-    anthropic_instrumentor: Any | None = None
-    openai_instrumentor: Any | None = None
-    if instrument_anthropic:
-        anthropic_instrumentor = AnthropicInstrumentor()
-        anthropic_instrumentor.instrument(tracer_provider=tracer_provider)
-    if instrument_openai:
-        openai_instrumentor = OpenAIInstrumentor()
-        openai_instrumentor.instrument(tracer_provider=tracer_provider)
+    requested = [
+        instrumentor
+        for instrumentor, wanted in (
+            (AnthropicInstrumentor, instrument_anthropic),
+            (OpenAIInstrumentor, instrument_openai),
+        )
+        if wanted
+    ]
+    active: list[Any] = []
     try:
+        for instrumentor_cls in requested:
+            instrumentor = instrumentor_cls()
+            _instrument(instrumentor, tracer_provider)
+            active.append(instrumentor)
         yield tracer_provider
     finally:
-        if anthropic_instrumentor is not None:
-            anthropic_instrumentor.uninstrument()
-        if openai_instrumentor is not None:
-            openai_instrumentor.uninstrument()
+        for instrumentor in active:
+            instrumentor.uninstrument()
+        tracer_provider.shutdown()
+
+
+def _instrument(instrumentor: Any, tracer_provider: Any) -> None:
+    advice = "Reinstall docket-runtime in a clean environment, or run without --instrument-to."
+    name = type(instrumentor).__name__
+    try:
+        instrumentor.instrument(tracer_provider=tracer_provider)
+    except Exception as e:
+        raise ConfigError(
+            f"{name} doesn't work with the installed packages: {type(e).__name__}: {e}. {advice}"
+        ) from e
+    # With an unsupported SDK version, instrument() only logs an error.
+    if not instrumentor.is_instrumented_by_opentelemetry:
+        raise ConfigError(f"{name} doesn't support the installed SDK version. {advice}")
+
+
+def _traces_endpoint(endpoint: str) -> str:
+    """Turn a server's base URL into its OTLP/HTTP traces URL.
+
+    Without a path, `register` would send gRPC, which Phoenix doesn't accept on
+    the port that serves its UI and API.
+    """
+    url = urlsplit(endpoint)
+    if (
+        url.scheme in ("http", "https")
+        and url.path in ("", "/")
+        and url.port != _OTLP_GRPC_PORT
+        and not url.query
+    ):
+        return f"{endpoint.rstrip('/')}/v1/traces"
+    return endpoint

@@ -44,15 +44,17 @@ dependencies = [
     "pyyaml>=6,<7",
     "click>=8.1,<9",
     "jsonschema>=4.21,<5",
-    "anthropic>=0.40,<1",
-    "openai>=1.50,<2",
+    "anthropic>=0.84,<1",
+    "openai>=1.69,<2",
     "httpx>=0.27,<1",
     "mcp>=1.0,<2",
     "scikit-learn>=1.8,<2",
     "numpy>=1.26,<3",
     "deepagents>=0.6,<1",
-    "openinference-instrumentation-anthropic>=0.1,<1",
-    "openinference-instrumentation-openai>=0.1,<1",
+    # These ranges support both wrapt 2 and the SDK versions above. Later
+    # releases need anthropic 1 and openai 2, and then instrument nothing.
+    "openinference-instrumentation-anthropic>=1.0.6,<2",
+    "openinference-instrumentation-openai>=0.1.45,<0.1.59",
     "arize-phoenix-otel>=0.5,<1",
     "opentelemetry-proto>=1.20,<2",
 ]

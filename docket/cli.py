@@ -996,6 +996,8 @@ def run(  # noqa: PLR0913 -- CLI options form one logical unit
                     queue_dir=queue_dir,
                     embedding_provider=embedding_provider,
                     backend_id=resolve_backend_id(backend, config),
+                    max_traces=resolved_max_traces,
+                    max_estimated_cost_usd=max_estimated_cost_usd,
                 )
             pipeline_result = await run_triage_pipeline(
                 backend=adapter,
@@ -1083,6 +1085,8 @@ async def _run_via_deep_agent(
     queue_dir: Path | None,
     embedding_provider: Any = None,
     backend_id: str = "phoenix",
+    max_traces: int | None = None,
+    max_estimated_cost_usd: float | None = None,
 ) -> str:
     from langchain_core.messages import HumanMessage
 
@@ -1110,6 +1114,8 @@ async def _run_via_deep_agent(
         batch_size=batch_size,
         concurrency=concurrency,
         backend_id=backend_id,
+        max_traces=max_traces,
+        max_estimated_cost_usd=max_estimated_cost_usd,
     )
     instruction = (
         f"Triage traces between {since_dt.isoformat()} and {until_dt.isoformat()}. "

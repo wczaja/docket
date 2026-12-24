@@ -15,7 +15,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from docket.agent.subagents.drafter import DEFAULT_QUEUE_DIR
-from docket.errors import ConfigError
 from docket.models.issue import IssueDraft
 
 log = logging.getLogger(__name__)
@@ -89,17 +88,14 @@ def mark_posted(queued: QueuedDraft, *, issue_url: str | None = None) -> Path:
 
 
 def clear_queue(queue_dir: Path | None = None) -> int:
-    """Delete all queued (non-posted) draft files; returns the count removed."""
-    base = queue_dir if queue_dir is not None else DEFAULT_QUEUE_DIR
-    if not base.is_dir():
-        return 0
-    if base == Path("/"):  # defense in depth; never sweep a filesystem root
-        raise ConfigError("Refusing to clear queue at filesystem root")
-    removed = 0
-    for json_path in sorted(base.glob("*.json")):
-        md_path = json_path.with_suffix(".md")
-        json_path.unlink()
-        if md_path.exists():
-            md_path.unlink()
-        removed += 1
-    return removed
+    """Delete all queued (non-posted) drafts; returns the count removed.
+
+    Only files that hold a docket draft are deleted. `--queue-dir` can point at
+    any directory, so other JSON files there are somebody else's.
+    """
+    queued = list_queued_drafts(queue_dir)
+    for item in queued:
+        item.json_path.unlink()
+        if item.md_path is not None:
+            item.md_path.unlink()
+    return len(queued)

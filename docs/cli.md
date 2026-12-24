@@ -167,7 +167,7 @@ docket run --backend phoenix --phoenix-url http://localhost:6006 \
 | Flag | Default | Meaning |
 |---|---|---|
 | `--agent/--no-agent` | off | Route through the planning-LLM harness instead of the deterministic pipeline (exploratory use; deterministic is the production model) |
-| `--instrument-to URL` | off | Emit the triage run's own OpenInference spans via OTLP to this endpoint (e.g. a local Phoenix at `http://localhost:6006`) |
+| `--instrument-to URL` | off | Emit the triage run's own OpenInference spans via OTLP to this endpoint (e.g. a local Phoenix at `http://localhost:6006`). `/v1/traces` is added to a URL without a path; port 4317 uses gRPC |
 | `-v` / `-vv`, `-q` | info | Log verbosity (stderr) |
 
 ### Exit codes

@@ -109,6 +109,55 @@ def compute_run_id(
     return h.hexdigest()[:16]
 
 
+def check_budget(
+    trace_count: int,
+    *,
+    rubric: Rubric,
+    llm_provider: ModelProvider,
+    batch_size: int,
+    max_traces: int | None,
+    max_estimated_cost_usd: float | None,
+) -> None:
+    """Raise `BudgetExceededError` when a run would exceed either budget.
+
+    Aborts rather than truncating silently (design §4.4). The dollar gate
+    (design §8.1 decision 5) uses the same estimate as `--dry-run`.
+    """
+    if max_traces is not None and trace_count > max_traces:
+        raise BudgetExceededError(
+            f"{trace_count} candidate traces exceed max_traces_per_run={max_traces}. "
+            "Narrow the time window, pass --sample N, or raise max_traces_per_run "
+            "in docket.yaml. Refusing to truncate silently.",
+            trace_count=trace_count,
+            allowed_traces=max_traces,
+        )
+    if max_estimated_cost_usd is None or not trace_count:
+        return
+    from docket.cost import estimate_cost
+
+    try:
+        estimate = estimate_cost(
+            trace_count=trace_count,
+            rubric=rubric,
+            model=llm_provider.model,
+            batch_size=batch_size,
+        )
+    except ValueError as e:
+        raise ConfigError(
+            f"max_estimated_cost_usd={max_estimated_cost_usd} is set but the "
+            f"run cost could not be estimated: {e}"
+        ) from e
+    if estimate.estimated_usd > max_estimated_cost_usd:
+        raise BudgetExceededError(
+            f"estimated LLM cost ${estimate.estimated_usd:.4f} exceeds "
+            f"max_estimated_cost_usd={max_estimated_cost_usd}. Narrow the "
+            "time window, pass --sample N, or raise max_estimated_cost_usd "
+            "in docket.yaml. Refusing to run.",
+            trace_count=trace_count,
+            allowed_traces=int(trace_count * max_estimated_cost_usd / estimate.estimated_usd),
+        )
+
+
 async def run_triage_pipeline(
     *,
     backend: TraceBackend,
@@ -232,47 +281,17 @@ async def run_triage_pipeline(
             final_run_id,
         )
 
-    # Budget cap (design §4.4): abort rather than silently truncate. The
-    # check runs after checkpoint-skip and sampling, both of which are
+    # The check runs after checkpoint-skip and sampling, both of which are
     # explicit operator partitioning, so it gates what would actually be
     # fetched and classified.
-    if max_traces is not None and len(trace_ids) > max_traces:
-        raise BudgetExceededError(
-            f"{len(trace_ids)} candidate traces exceed max_traces_per_run={max_traces}. "
-            "Narrow the time window, pass --sample N, or raise max_traces_per_run "
-            "in docket.yaml. Refusing to truncate silently.",
-            trace_count=len(trace_ids),
-            allowed_traces=max_traces,
-        )
-
-    # Dollar budget gate (design §8.1 decision 5): same estimate as
-    # `--dry-run`, computed before any fetch/classify work.
-    if max_estimated_cost_usd is not None and trace_ids:
-        from docket.cost import estimate_cost
-
-        try:
-            estimate = estimate_cost(
-                trace_count=len(trace_ids),
-                rubric=rubric,
-                model=llm_provider.model,
-                batch_size=batch_size,
-            )
-        except ValueError as e:
-            raise ConfigError(
-                f"max_estimated_cost_usd={max_estimated_cost_usd} is set but the "
-                f"run cost could not be estimated: {e}"
-            ) from e
-        if estimate.estimated_usd > max_estimated_cost_usd:
-            raise BudgetExceededError(
-                f"estimated LLM cost ${estimate.estimated_usd:.4f} exceeds "
-                f"max_estimated_cost_usd={max_estimated_cost_usd}. Narrow the "
-                "time window, pass --sample N, or raise max_estimated_cost_usd "
-                "in docket.yaml. Refusing to run.",
-                trace_count=len(trace_ids),
-                allowed_traces=int(
-                    len(trace_ids) * max_estimated_cost_usd / estimate.estimated_usd
-                ),
-            )
+    check_budget(
+        len(trace_ids),
+        rubric=rubric,
+        llm_provider=llm_provider,
+        batch_size=batch_size,
+        max_traces=max_traces,
+        max_estimated_cost_usd=max_estimated_cost_usd,
+    )
 
     # 2. Fetch and classify (concurrency from --concurrency).
     classifier = Classifier(llm_provider, batch_size=batch_size, concurrency=concurrency)
