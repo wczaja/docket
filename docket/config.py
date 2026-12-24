@@ -2,11 +2,12 @@
 
 import os
 import re
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from docket.errors import ConfigError
 
@@ -42,12 +43,17 @@ def _expand_env(value: object, path: Path) -> object:
 
 
 class MCPServerConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     type: Literal["mcp"]
     command: str
     env: dict[str, str] = Field(default_factory=dict)
 
 
 class Config(BaseModel):
+    # A misspelled budget cap must not mean "no cap".
+    model_config = ConfigDict(extra="forbid")
+
     trace_backend: MCPServerConfig
     tracker: MCPServerConfig | None = None
     rubric: str
@@ -72,4 +78,20 @@ class Config(BaseModel):
         try:
             return cls.model_validate(data)
         except ValidationError as e:
-            raise ConfigError(f"Config at {path} failed validation: {e}") from e
+            problems = "".join(f"\n  - {problem}" for problem in _describe(e))
+            # `from None`: the original error shows the values, which can be secrets.
+            raise ConfigError(f"Config at {path} failed validation:{problems}") from None
+
+
+def _describe(error: ValidationError) -> list[str]:
+    problems = []
+    for item in error.errors(include_input=False, include_url=False):
+        key = ".".join(str(part) for part in item["loc"])
+        if item["type"] == "extra_forbidden":
+            model = Config if len(item["loc"]) == 1 else MCPServerConfig
+            guess = get_close_matches(str(item["loc"][-1]), model.model_fields, n=1)
+            hint = f" Did you mean `{guess[0]}`?" if guess else ""
+            problems.append(f"`{key}` is not a docket setting.{hint}")
+        else:
+            problems.append(f"`{key}`: {item['msg']}")
+    return problems

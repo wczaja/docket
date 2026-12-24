@@ -84,6 +84,14 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   error, would not have traced OpenAI calls, and sent gRPC to the
   documented `http://localhost:6006`. Its banner no longer precedes the
   report on stdout, and spans are sent in the background.
+- **A misspelled key in `docket.yaml` is an error.** It was ignored, so
+  `max_estimated_cost: 5` ran with no cost cap. The message suggests the
+  right name. Validation errors no longer print the values, which can be
+  secrets.
+- `docket.example.yaml` works as shipped.
+- **Cost estimates use current prices** and cover 36 models instead of 5.
+  Opus 4.7 was priced at three times its rate, and a per-mode `model:` at
+  the default model's rate.
 
 ### Changed
 
