@@ -60,7 +60,7 @@ Contract obligations, each pinned by the shared parity tests:
   credentials raise `CredentialError` at construction, naming the env
   var.
 
-Shipped: **Phoenix** (GraphQL; OSS, the local-dev default), **Langfuse**
+Shipped: **Phoenix** (REST, 13.15+; OSS, the local-dev default), **Langfuse**
 (public API; cloud + self-hosted), **LangSmith** (REST; API key
 required). Setup guides: `docs/local-phoenix.md`, `local-langfuse.md`,
 `local-langsmith.md`.

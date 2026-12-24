@@ -57,6 +57,9 @@ mypy --strict docket    # types
 pytest                        # unit tests; coverage gate is 90%
 ```
 
+If you touch the Phoenix adapter, also run the contract tests against a real
+Phoenix (no API key needed): see `docs/local-phoenix.md`.
+
 Integration tests against a live Phoenix (and tracker sandboxes) are
 opt-in: `pytest --run-integration -m integration` — see
 `docs/e2e-testing.md`. PRs touching rubric files also trigger the

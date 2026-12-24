@@ -472,7 +472,7 @@ Each adapter is an MCP server exposing the following tools:
 - `search_traces(query: str, k: int) -> list[trace_id]` (semantic search where supported; else stub)
 
 **Phoenix adapter**
-- Uses Phoenix's GraphQL API for `list_traces` and `get_trace`
+- Uses Phoenix's documented REST API (`/v1/projects/{project}/...`) for `list_traces` and `get_trace`; needs Phoenix 13.15+. (Originally GraphQL, whose schema is internal to the Phoenix UI and changed underneath us.)
 - Annotations written via Phoenix's annotation API (introduced in Phoenix 5.x)
 - Local Phoenix deployment supported for OSS-only workflows
 - License compatibility: Phoenix is ELv2; our adapter is Apache 2.0 (matching the rest of the project) and only consumes Phoenix's public API, so the licenses are compatible

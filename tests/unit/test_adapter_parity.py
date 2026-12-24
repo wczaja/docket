@@ -26,58 +26,51 @@ _TRACE_ID = "parity-trace-001"
 _USER_MSG = "What is the capital of France?"
 _ASSISTANT_MSG = "The capital of France is Paris."
 _TOOL_NAME = "lookup_capital"
-_TOOL_ARGS = '{"country": "France"}'
 _TOOL_OUTPUT = "Paris"
 
 
 def _phoenix_response() -> dict[str, object]:
-    """Phoenix's GraphQL response shape for our canonical trace."""
+    """Phoenix's REST response shape for our canonical trace: span kind outside
+    the attributes, tool parameters split per key, newest span first."""
     return {
-        "data": {
-            "spans": {
-                "edges": [
-                    {
-                        "node": {
-                            "context": {"traceId": _TRACE_ID, "spanId": "phoenix-llm"},
-                            "parentId": None,
-                            "name": "completion",
-                            "startTime": "2026-05-22T00:00:00Z",
-                            "endTime": "2026-05-22T00:00:01Z",
-                            "attributes": {
-                                "openinference.span.kind": "LLM",
-                                "llm.model_name": "test-model",
-                                "llm.input_messages.0.message.role": "user",
-                                "llm.input_messages.0.message.content": _USER_MSG,
-                                "llm.output_messages.0.message.role": "assistant",
-                                "llm.output_messages.0.message.content": _ASSISTANT_MSG,
-                                "llm.token_count.total": 25,
-                            },
-                            "statusCode": "OK",
-                            "statusMessage": None,
-                            "events": [],
-                        }
-                    },
-                    {
-                        "node": {
-                            "context": {"traceId": _TRACE_ID, "spanId": "phoenix-tool"},
-                            "parentId": None,
-                            "name": _TOOL_NAME,
-                            "startTime": "2026-05-22T00:00:01Z",
-                            "endTime": "2026-05-22T00:00:02Z",
-                            "attributes": {
-                                "openinference.span.kind": "TOOL",
-                                "tool.name": _TOOL_NAME,
-                                "tool.parameters": _TOOL_ARGS,
-                                "output.value": _TOOL_OUTPUT,
-                            },
-                            "statusCode": "OK",
-                            "statusMessage": None,
-                            "events": [],
-                        }
-                    },
-                ]
-            }
-        }
+        "data": [
+            {
+                "context": {"trace_id": _TRACE_ID, "span_id": "phoenix-tool"},
+                "parent_id": None,
+                "name": _TOOL_NAME,
+                "span_kind": "TOOL",
+                "start_time": "2026-05-22T00:00:01+00:00",
+                "end_time": "2026-05-22T00:00:02+00:00",
+                "attributes": {
+                    "tool.name": _TOOL_NAME,
+                    "tool.parameters.country": "France",
+                    "output.value": _TOOL_OUTPUT,
+                },
+                "status_code": "OK",
+                "status_message": "",
+                "events": [],
+            },
+            {
+                "context": {"trace_id": _TRACE_ID, "span_id": "phoenix-llm"},
+                "parent_id": None,
+                "name": "completion",
+                "span_kind": "LLM",
+                "start_time": "2026-05-22T00:00:00+00:00",
+                "end_time": "2026-05-22T00:00:01+00:00",
+                "attributes": {
+                    "llm.model_name": "test-model",
+                    "llm.input_messages.0.message.role": "user",
+                    "llm.input_messages.0.message.content": _USER_MSG,
+                    "llm.output_messages.0.message.role": "assistant",
+                    "llm.output_messages.0.message.content": _ASSISTANT_MSG,
+                    "llm.token_count.total": 25,
+                },
+                "status_code": "OK",
+                "status_message": "",
+                "events": [],
+            },
+        ],
+        "next_cursor": None,
     }
 
 
@@ -317,23 +310,18 @@ async def test_absent_status_normalizes_to_unset_across_all_three_adapters() -> 
         return httpx.Response(
             200,
             json={
-                "data": {
-                    "spans": {
-                        "edges": [
-                            {
-                                "node": {
-                                    "context": {"traceId": _TRACE_ID, "spanId": "p-1"},
-                                    "parentId": None,
-                                    "name": "step",
-                                    "startTime": "2026-05-22T00:00:00Z",
-                                    "endTime": "2026-05-22T00:00:01Z",
-                                    "attributes": {},
-                                    # No statusCode field at all.
-                                }
-                            }
-                        ]
+                "data": [
+                    {
+                        "context": {"trace_id": _TRACE_ID, "span_id": "p-1"},
+                        "parent_id": None,
+                        "name": "step",
+                        "start_time": "2026-05-22T00:00:00+00:00",
+                        "end_time": "2026-05-22T00:00:01+00:00",
+                        "attributes": {},
+                        # No status_code field at all.
                     }
-                }
+                ],
+                "next_cursor": None,
             },
         )
 

@@ -51,6 +51,7 @@ instrumentation_backend: null     # MCP block for self-instrumentation (reserved
 |---|---|---|---|
 | phoenix | `PHOENIX_URL` | yes | e.g. `http://localhost:6006` |
 | | `PHOENIX_API_KEY` | no | for authenticated Phoenix deployments |
+| | `PHOENIX_PROJECT_NAME` | no | project name or ID to read (default: `default`) |
 | | `PHOENIX_MAX_LIST_PAGES` | no | pagination ceiling (positive int) |
 | langfuse | `LANGFUSE_HOST` | yes | cloud or self-hosted URL |
 | | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | for auth | key pair |

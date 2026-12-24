@@ -111,7 +111,7 @@ docket run --backend phoenix --phoenix-url http://localhost:6006 \
 
 | Backend | Flags (config-env equivalent in parentheses) |
 |---|---|
-| phoenix | `--phoenix-url` (`PHOENIX_URL`, required), `--phoenix-api-key` (`PHOENIX_API_KEY`) |
+| phoenix | `--phoenix-url` (`PHOENIX_URL`, required), `--phoenix-api-key` (`PHOENIX_API_KEY`), `--phoenix-project` (`PHOENIX_PROJECT_NAME`, default `default`) |
 | langfuse | `--langfuse-host` (`LANGFUSE_HOST`, required), `--langfuse-public-key`, `--langfuse-secret-key` |
 | langsmith | `--langsmith-api-key` (`LANGSMITH_API_KEY`, required), `--langsmith-endpoint` (default `https://api.smith.langchain.com`), `--langsmith-project` |
 | demo | none — the bundled in-memory synthetic fixture (see `docket demo`) |
@@ -250,7 +250,7 @@ purely by environment variables — see [mcp-servers.md](mcp-servers.md)
 for the tool contracts):
 
 ```
-docket-adapter-phoenix     PHOENIX_URL (required), PHOENIX_API_KEY, PHOENIX_MAX_LIST_PAGES
+docket-adapter-phoenix     PHOENIX_URL (required), PHOENIX_API_KEY, PHOENIX_PROJECT_NAME, PHOENIX_MAX_LIST_PAGES
 docket-adapter-langfuse    LANGFUSE_HOST (required), LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY, LANGFUSE_MAX_LIST_PAGES
 docket-adapter-langsmith   LANGSMITH_API_KEY (required), LANGSMITH_ENDPOINT, LANGSMITH_PROJECT, LANGSMITH_MAX_LIST_PAGES
 docket-adapter-jira        JIRA_HOST + JIRA_PROJECT (required), JIRA_EMAIL + JIRA_API_TOKEN or JIRA_PAT, JIRA_DEPLOYMENT, JIRA_MAX_LIST_PAGES

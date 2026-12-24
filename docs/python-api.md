@@ -109,7 +109,7 @@ from docket.adapters.tracker.jira import JiraAdapter
 from docket.adapters.tracker.linear import LinearAdapter
 from docket.adapters.tracker.github import GitHubAdapter
 
-PhoenixAdapter(base_url, api_key=None, max_list_pages=...)
+PhoenixAdapter(base_url, api_key=None, project=None, max_list_pages=...)
 LangfuseAdapter(host, public_key=None, secret_key=None, max_list_pages=...)
 LangsmithAdapter(endpoint, api_key, project=None, max_list_pages=...)
 JiraAdapter(host, project, email=None, api_token=None, pat=None,

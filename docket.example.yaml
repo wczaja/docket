@@ -6,6 +6,7 @@ trace_backend:
   command: docket-adapter-phoenix
   env:
     PHOENIX_URL: http://localhost:6006
+    # PHOENIX_PROJECT_NAME: my-app   # default: "default"
 
 tracker:
   type: mcp

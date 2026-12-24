@@ -61,7 +61,7 @@ trace_backend:
 - Unit tests run against `httpx.MockTransport` — no live LangSmith needed for
   `pytest`.
 - `tests/unit/test_adapter_parity.py` proves that the same canonical logical
-  trace, encoded for all three adapters' API shapes (Phoenix GraphQL,
+  trace, encoded for all three adapters' API shapes (Phoenix REST,
   Langfuse REST, LangSmith REST), decodes to **equal `TraceLike` views**
   through every adapter. This is the §7 Phase 7 acceptance bar.
 

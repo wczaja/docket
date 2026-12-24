@@ -20,11 +20,8 @@ jobs:
         ports:
           - 6006:6006
           - 4317:4317
-        options: >-
-          --health-cmd "wget -qO- http://localhost:6006 || exit 1"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 20
+        # No --health-cmd: Docker runs it through /bin/sh, which the Phoenix
+        # image doesn't have. The "Wait for Phoenix" step does that job.
     env:
       PHOENIX_URL: http://localhost:6006
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
@@ -47,6 +44,10 @@ jobs:
           done
           echo "Phoenix did not become reachable" >&2
           exit 1
+      - name: Phoenix contract tests (latest Phoenix, no LLM key needed)
+        run: pytest tests/contract -v --no-cov
+        env:
+          PHOENIX_CONTRACT_URL: ${{ env.PHOENIX_URL }}
       - name: Run Phase 4 acceptance integration test
         run: pytest --run-integration -m integration -v --no-cov
         env:

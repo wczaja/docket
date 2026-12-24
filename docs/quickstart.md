@@ -61,8 +61,13 @@ docker run -p 6006:6006 -p 4317:4317 arizephoenix/phoenix:latest
 docket run \
   --backend phoenix \
   --phoenix-url http://localhost:6006 \
+  --phoenix-project my-app \
   ...
 ```
+
+Needs Phoenix 13.15 or newer. docket reads one Phoenix project; leave
+`--phoenix-project` out if your app doesn't set a project name (Phoenix
+then files its traces under `default`).
 
 No instrumented app yet? `docket demo --to-phoenix
 http://localhost:6006` seeds the demo traces so the pipeline has

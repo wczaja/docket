@@ -54,6 +54,7 @@ dependencies = [
     "openinference-instrumentation-anthropic>=0.1,<1",
     "openinference-instrumentation-openai>=0.1,<1",
     "arize-phoenix-otel>=0.5,<1",
+    "opentelemetry-proto>=1.20,<2",
 ]
 
 [project.urls]
@@ -141,7 +142,7 @@ module = ["jsonschema.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["sklearn.*", "deepagents.*", "openinference.*", "phoenix.*", "fastembed.*"]
+module = ["sklearn.*", "deepagents.*", "openinference.*", "phoenix.*", "fastembed.*", "google.protobuf.*", "opentelemetry.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

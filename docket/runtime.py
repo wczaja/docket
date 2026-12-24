@@ -51,6 +51,7 @@ def build_backend(  # noqa: PLR0913 -- per-backend kwargs form one logical surfa
     *,
     phoenix_url: str | None = None,
     phoenix_api_key: str | None = None,
+    phoenix_project: str | None = None,
     langfuse_host: str | None = None,
     langfuse_public_key: str | None = None,
     langfuse_secret_key: str | None = None,
@@ -80,6 +81,7 @@ def build_backend(  # noqa: PLR0913 -- per-backend kwargs form one logical surfa
         return PhoenixAdapter(
             base_url=url,
             api_key=phoenix_api_key or env.get("PHOENIX_API_KEY"),
+            project=phoenix_project or env.get("PHOENIX_PROJECT_NAME"),
         )
     if name in ("langfuse", "docket-adapter-langfuse"):
         host = langfuse_host or env.get("LANGFUSE_HOST")

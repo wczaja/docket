@@ -10,7 +10,8 @@ services:
     volumes:
       - phoenix-data:/mnt/phoenix
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:6006"]
+      # Exec form: the image has Python but no shell, wget, or curl.
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:6006/healthz')"]
       interval: 5s
       timeout: 3s
       retries: 20

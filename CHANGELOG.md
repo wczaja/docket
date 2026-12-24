@@ -4,6 +4,27 @@ All notable changes to this project are documented here. The format is
 based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **The Phoenix backend works against real Phoenix servers.** It used
+  GraphQL fields that Phoenix doesn't have, so every read failed. It now
+  uses Phoenix's documented REST API and **needs Phoenix 13.15 or newer**;
+  older servers get an error that says so.
+- **`docket demo --to-phoenix`** sends OTLP protobuf. It sent OTLP JSON,
+  which Phoenix rejects with HTTP 415, so nothing was ingested.
+- `docker-compose.yml` and the nightly integration workflow no longer use
+  a Phoenix healthcheck that could never pass (the image has no `wget`).
+
+### Added
+
+- `--phoenix-project` / `PHOENIX_PROJECT_NAME` on `run`, `serve`, and the
+  Phoenix MCP server. docket reads one Phoenix project, `default` unless
+  set, and warns when that one is empty but others exist.
+- Contract tests (`tests/contract/`) that run the Phoenix adapter and the
+  demo against real Phoenix servers in CI.
+
 ## [1.1.0] - 2026-07-04
 
 ### Added

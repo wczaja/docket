@@ -34,3 +34,48 @@ jobs:
         run: mypy --strict docket
       - name: Pytest
         run: pytest -v
+
+  phoenix-contract:
+    # The unit tests mock Phoenix, so they can't notice when the real API
+    # differs from the mock. This runs the adapter and `docket demo` against
+    # real servers. No secrets needed.
+    name: phoenix-contract (${{ matrix.phoenix }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Oldest supported release: MIN_PHOENIX_VERSION in
+          # docket/adapters/trace/phoenix.py. `as-of` resolves its dependencies
+          # as they were then; it doesn't start with today's.
+          - phoenix: "13.15.0"
+            as-of: "2026-03-14"
+          # A current release, pinned so upstream changes can't break PRs.
+          # integration.yml tests the latest one on a schedule.
+          - phoenix: "23.3.0"
+            as-of: "2026-12-24"
+    env:
+      PHOENIX_CONTRACT_URL: http://localhost:6006
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Install package and dev deps
+        run: uv pip install --system -e ".[dev]"
+      - name: Start Phoenix
+        run: |
+          PHOENIX_WORKING_DIR="$RUNNER_TEMP" PHOENIX_TELEMETRY_ENABLED=false \
+            nohup uvx --python 3.12 --exclude-newer "${{ matrix.as-of }}" \
+            --from "arize-phoenix==${{ matrix.phoenix }}" \
+            phoenix serve > "$RUNNER_TEMP/phoenix.log" 2>&1 &
+          for _ in $(seq 90); do
+            curl -sf http://localhost:6006/healthz > /dev/null && exit 0
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/phoenix.log"
+          exit 1
+      - name: Contract tests
+        run: pytest tests/contract -v --no-cov

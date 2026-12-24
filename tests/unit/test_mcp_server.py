@@ -17,6 +17,7 @@ from docket.errors import BackendError
 from docket.mcp_servers.adapter_phoenix import (
     SERVER_NAME,
     TOOLS,
+    _backend_from_env,
     dispatch_tool,
 )
 from docket.models.classification import Annotation
@@ -244,3 +245,11 @@ async def test_serve_closes_backend_when_run_raises(monkeypatch: pytest.MonkeyPa
     with pytest.raises(RuntimeError, match="boom"):
         await _common.serve(backend, SERVER_NAME)
     assert backend.closed
+
+
+def test_backend_reads_the_project_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PHOENIX_URL", "http://phoenix.test")
+    monkeypatch.setenv("PHOENIX_PROJECT_NAME", "my-app")
+    assert _backend_from_env()._project == "my-app"  # noqa: SLF001
+    monkeypatch.delenv("PHOENIX_PROJECT_NAME")
+    assert _backend_from_env()._project == "default"  # noqa: SLF001

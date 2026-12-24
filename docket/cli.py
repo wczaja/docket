@@ -522,6 +522,12 @@ def init(config_out: Path, force: bool) -> None:
     help="Phoenix API key. Overrides PHOENIX_API_KEY in config.",
 )
 @click.option(
+    "--phoenix-project",
+    default=None,
+    help="Phoenix project (name or ID) to read traces from (default: 'default'). "
+    "Overrides PHOENIX_PROJECT_NAME in config.",
+)
+@click.option(
     "--langfuse-host",
     default=None,
     help="Langfuse host URL (e.g. http://localhost:3000). Overrides LANGFUSE_HOST in config.",
@@ -796,6 +802,7 @@ def run(  # noqa: PLR0913 -- CLI options form one logical unit
     backend: str | None,
     phoenix_url: str | None,
     phoenix_api_key: str | None,
+    phoenix_project: str | None,
     langfuse_host: str | None,
     langfuse_public_key: str | None,
     langfuse_secret_key: str | None,
@@ -859,6 +866,7 @@ def run(  # noqa: PLR0913 -- CLI options form one logical unit
             config=config,
             phoenix_url=phoenix_url,
             phoenix_api_key=phoenix_api_key,
+            phoenix_project=phoenix_project,
             langfuse_host=langfuse_host,
             langfuse_public_key=langfuse_public_key,
             langfuse_secret_key=langfuse_secret_key,
@@ -1478,6 +1486,12 @@ _SHARED_PIPELINE_OPTIONS: list[Any] = [
         help="Phoenix API key. Overrides PHOENIX_API_KEY in config.",
     ),
     click.option(
+        "--phoenix-project",
+        default=None,
+        help="Phoenix project (name or ID) to read traces from (default: 'default'). "
+        "Overrides PHOENIX_PROJECT_NAME in config.",
+    ),
+    click.option(
         "--langfuse-host",
         default=None,
         help="Langfuse host URL (e.g. http://localhost:3000). Overrides LANGFUSE_HOST in config.",
@@ -1734,6 +1748,7 @@ def _resolve_invocation(
     backend: str | None,
     phoenix_url: str | None,
     phoenix_api_key: str | None,
+    phoenix_project: str | None,
     langfuse_host: str | None,
     langfuse_public_key: str | None,
     langfuse_secret_key: str | None,
@@ -1771,6 +1786,7 @@ def _resolve_invocation(
         config=config,
         phoenix_url=phoenix_url,
         phoenix_api_key=phoenix_api_key,
+        phoenix_project=phoenix_project,
         langfuse_host=langfuse_host,
         langfuse_public_key=langfuse_public_key,
         langfuse_secret_key=langfuse_secret_key,
@@ -1890,6 +1906,7 @@ def serve(  # noqa: PLR0913 -- CLI options form one logical unit
     backend: str | None,
     phoenix_url: str | None,
     phoenix_api_key: str | None,
+    phoenix_project: str | None,
     langfuse_host: str | None,
     langfuse_public_key: str | None,
     langfuse_secret_key: str | None,
@@ -1953,6 +1970,7 @@ def serve(  # noqa: PLR0913 -- CLI options form one logical unit
             backend=backend,
             phoenix_url=phoenix_url,
             phoenix_api_key=phoenix_api_key,
+            phoenix_project=phoenix_project,
             langfuse_host=langfuse_host,
             langfuse_public_key=langfuse_public_key,
             langfuse_secret_key=langfuse_secret_key,
