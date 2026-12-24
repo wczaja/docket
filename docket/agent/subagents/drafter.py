@@ -13,11 +13,13 @@ tracker-write fallback. The drafter doesn't do tracker dedup yet (no
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from docket.errors import DetectionError
 from docket.llm.base import ModelProvider
+from docket.llm.untrusted import fence, notice
 from docket.models.cluster import Cluster
 from docket.models.issue import (
     IssueDraft,
@@ -29,11 +31,16 @@ from docket.rubric.spec import Mode, Rubric
 
 DEFAULT_QUEUE_DIR = Path.home() / ".docket" / "queued-issues"
 
+_EVIDENCE_TAG = "evidence"
+
 _SYSTEM_PROMPT = (
     "You are an experienced site-reliability engineer drafting a tracker issue "
     "for an LLM agent failure-mode cluster. You write clear, actionable issue "
-    "titles and bodies. Output strictly the JSON object described by the schema."
+    "titles and bodies. Output strictly the JSON object described by the schema.\n\n"
+    + notice(_EVIDENCE_TAG)
 )
+
+_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 
 _DRAFT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -122,7 +129,9 @@ async def _draft_one(
     # The evidence was redacted on the way in; do it again on the way out, since
     # the body goes to the queue files and then to a tracker.
     title = redact(title.strip())
-    body = redact(body)
+    # An HTML comment is invisible to whoever reviews the draft, so one that the
+    # evidence talked the model into writing must not survive.
+    body = redact(_HTML_COMMENT_RE.sub("", body))
     provenance = IssueProvenance(
         rubric_version=rubric_version,
         mode_id=cluster.mode_id,
@@ -161,7 +170,9 @@ def _build_user_prompt(cluster: Cluster, mode: Mode) -> str:
         parts.append(f"Mean confidence across cluster: {cluster.stats.mean_confidence:.2f}")
     parts.append(f"Representative trace ID: {cluster.representative_trace_id}")
     if cluster.representative_excerpt:
-        parts.append(f"Representative evidence:\n---\n{cluster.representative_excerpt}\n---")
+        parts.append(
+            "Representative evidence:\n" + fence(_EVIDENCE_TAG, cluster.representative_excerpt)
+        )
     parts.append(
         "Write an issue draft. The title should describe the failure mode "
         "concretely (not just the mode name). The body should explain what's "

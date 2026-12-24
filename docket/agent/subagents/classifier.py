@@ -16,13 +16,17 @@ Per design §4.4:
 import asyncio
 from collections.abc import Awaitable, Callable
 
+from docket.cost import llm_judge_modes
 from docket.detectors import get_detector
 from docket.detectors.base import Detector
-from docket.errors import DetectionError
+from docket.errors import CredentialError, DetectionError, UnreadableTraceError
 from docket.llm.base import ModelProvider
 from docket.models.classification import Classification
 from docket.models.trace import OpenInferenceTrace, TraceLike
+from docket.observability import redact
 from docket.rubric.spec import Mode, Rubric
+
+_NOT_JUDGED = "not judged: "
 
 
 class Classifier:
@@ -93,14 +97,21 @@ class Classifier:
         """Classify many traces concurrently. Returns {trace_id: [Classification]}."""
         sem = asyncio.Semaphore(self._concurrency)
         results: dict[str, list[Classification]] = {}
+        key_rejected = False
         total = len(traces)
         done_count = 0
         done_lock = asyncio.Lock()
 
         async def _one(trace_id: str, trace: OpenInferenceTrace) -> None:
-            nonlocal done_count
+            nonlocal done_count, key_rejected
             async with sem:
-                results[trace_id] = await self.classify_trace(trace_id, trace, rubric)
+                if key_rejected:
+                    return  # the first rejection ends the run; don't collect one per trace
+                try:
+                    results[trace_id] = await self.classify_trace(trace_id, trace, rubric)
+                except CredentialError:
+                    key_rejected = True
+                    raise
             if on_progress is not None:
                 async with done_lock:
                     done_count += 1
@@ -142,6 +153,14 @@ class Classifier:
                     extra=verdict.extra,
                     duration_ms=elapsed_ms,
                 )
+            except UnreadableTraceError as e:
+                return Classification(
+                    trace_id=trace_id,
+                    rubric_version=rubric_version,
+                    mode_id=mode.id,
+                    positive=False,
+                    error=f"{_NOT_JUDGED}{e}",
+                )
             except DetectionError as e:
                 last_error = e
                 if attempt == self._max_retries - 1:
@@ -161,6 +180,26 @@ class Classifier:
             positive=False,
             duration_ms=elapsed_ms,
             error=error_message,
+        )
+
+
+def raise_if_judge_is_down(classifications: list[Classification], rubric: Rubric) -> None:
+    """Fail the run when not a single LLM-judge call worked.
+
+    One failed classification is contained and reported (design §4.4). When they
+    all fail (wrong model name, exhausted quota, an outage) nothing was judged,
+    and carrying on would produce a report that reads as "no failures found".
+    """
+    judge_mode_ids = {mode.id for mode in llm_judge_modes(rubric)}
+    judged = [
+        c
+        for c in classifications
+        if c.mode_id in judge_mode_ids and not (c.error or "").startswith(_NOT_JUDGED)
+    ]
+    if judged and all(c.error is not None for c in judged):
+        raise DetectionError(
+            f"Every LLM-judge classification failed ({len(judged)} of {len(judged)}), so "
+            f"no trace was judged. First error: {redact(str(judged[0].error))}"
         )
 
 

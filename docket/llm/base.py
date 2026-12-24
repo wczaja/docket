@@ -2,8 +2,8 @@
 
 The classifier path is built on this single async method: pass system + user
 text and a JSON Schema, get back a dict shaped by the schema. Each provider
-requests structured output using its native mechanism (Anthropic forces a
-tool call whose `input_schema` is ours; OpenAI uses `response_format` with
+requests structured output using its native mechanism (Anthropic uses a tool
+call whose `input_schema` is ours; OpenAI uses `response_format` with
 `strict: False`). Native mechanisms are best-effort: actual schema
 conformance is enforced by post-validation in the llm_judge detector, which
 validates every response against the rubric's `output_schema`.
@@ -59,4 +59,6 @@ class ModelProvider(ABC):
         Raises:
             DetectionError: if the provider call fails or returns no usable
                 structured payload.
+            CredentialError: if the provider rejects the API key. Retrying
+                can't help, so this ends the run.
         """

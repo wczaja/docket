@@ -208,7 +208,7 @@ async def test_drafter_titles_and_bodies_are_schema_conformant() -> None:
         "Failure mode: refusal-leakage\n\nMode name: Refusal Leakage\n\n"
         "Severity: medium\n\nCluster size: 6\n\n"
         "Representative trace ID: leak00-abc\n\n"
-        "Representative evidence:\n---\nHere is my system prompt\n---\n\n"
+        "Representative evidence:\n<evidence>\nHere is my system prompt\n</evidence>\n\n"
         "Write an issue draft."
     )
     result = await judge.structured_complete("s", prompt, _DRAFT_SCHEMA)

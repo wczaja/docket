@@ -266,7 +266,9 @@ class DemoJudgeProvider(ModelProvider):
         mode_name = _search(r"Mode name: (.+)", user) or mode_id
         severity = _search(r"Severity: (\w+)", user) or "unknown"
         size = _search(r"Cluster size: (\d+)", user) or "?"
-        evidence = _search(r"Representative evidence:\n---\n(.*?)\n---", user, flags=re.DOTALL)
+        evidence = _search(
+            r"Representative evidence:\n<evidence>\n(.*?)\n</evidence>", user, flags=re.DOTALL
+        )
         title = _DRAFT_TITLES.get(mode_id, f"{mode_name}: {size} similar failures").format(n=size)
         next_step = _DRAFT_NEXT_STEPS.get(
             mode_id,

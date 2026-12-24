@@ -28,6 +28,23 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   and have docket edit another repository with your token.
 - A redirect from a backend or tracker is an error. A draft for a renamed
   GitHub repository used to be reported as posted when no issue existed.
+- **A judge that never works fails the run.** A wrong model name, spent
+  quota, or outage gave a clean-looking report and exit code 0. The run
+  now stops with the first error. A rejected API key stops it at once,
+  and a mode that failed on every trace gets a warning in the report.
+- **Claude models that reject a forced tool choice work as judges**
+  (Opus and Sonnet 5.5 and later, Fable 5.1 and later). They returned
+  HTTP 400 on every call.
+- A missing key for a per-mode `model:` is reported before traces are
+  fetched, not after.
+- **Judge prompts no longer repeat the conversation.** Agents resend their
+  history with every LLM call, and so did the transcript: a 20-call trace
+  sent 10.8 times its text. Spans are also put in time order first.
+- A trace with no readable text is reported as an error instead of being
+  sent to the judge empty. Multi-part messages and span-level input and
+  output are now read.
+- Trace text is fenced in judge and drafter prompts and marked as
+  untrusted data, and HTML comments are removed from drafted issues.
 
 ### Added
 

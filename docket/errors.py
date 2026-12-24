@@ -29,6 +29,10 @@ class DetectionError(DocketError):
     """A detector failed to evaluate a trace."""
 
 
+class UnreadableTraceError(DetectionError):
+    """A trace has no text for an LLM judge to read. Retrying can't help."""
+
+
 class BackendError(DocketError):
     """A trace backend adapter failed."""
 

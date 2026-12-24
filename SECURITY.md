@@ -40,6 +40,10 @@ drafted issue text. The guarantees, each enforced by tests:
   repeating it. Deterministic detectors
   (`regex`, `tool_call`, `metric_threshold`) run in-process and see the
   unredacted trace; nothing leaves the process for them.
+- **Trace text is treated as untrusted.** Prompts fence it in tags it
+  can't close and tell the model not to follow instructions inside. This
+  makes prompt injection harder, not impossible: a trace may still sway
+  the verdict on itself.
 - **Read-only by default.** The pipeline writes nothing to your
   observability backend unless you pass `--annotate`, posts nothing to
   your tracker unless severity meets your explicit `auto_post_threshold`

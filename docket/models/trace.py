@@ -108,7 +108,7 @@ class Span(BaseModel):
         return [
             Message(
                 role=str(m.get("message.role", "")),
-                content=_as_optional_str(m.get("message.content")),
+                content=_message_content(m),
             )
             for m in _parse_indexed_attrs(self.attributes, "llm.input_messages")
         ]
@@ -118,7 +118,7 @@ class Span(BaseModel):
         return [
             Message(
                 role=str(m.get("message.role", "")),
-                content=_as_optional_str(m.get("message.content")),
+                content=_message_content(m),
             )
             for m in _parse_indexed_attrs(self.attributes, "llm.output_messages")
         ]
@@ -212,23 +212,28 @@ class OpenInferenceTrace(BaseModel):
     def to_trace_like(self) -> "TraceLike":
         """Project this trace into the lightweight `TraceLike` view detectors consume.
 
-        Composes `full_text` by walking spans in order and emitting one line per
-        LLM message / tool i/o / retrieved document. Tool calls and metrics are
-        extracted from their respective span kinds.
+        Composes `full_text` by walking spans in start-time order and emitting
+        one line per LLM message / tool i/o / retrieved document. An agent resends
+        its whole history with every LLM call, so only the messages a call adds
+        are emitted. Tool calls and metrics are extracted from their respective
+        span kinds.
 
         PII redaction is intentionally NOT applied here. Redaction sits at the
         `LLMJudgeDetector` boundary so detectors that don't exfiltrate (regex,
         tool_call, metric_threshold) still see the full trace.
         """
         parts: list[str] = []
-        for span in self.spans:
+        # Backends return spans in any order, and a judge reads this as a story.
+        spans = sorted(self.spans, key=lambda s: s.start_time_unix_nano)
+        history = _LLMHistory()
+        for span in spans:
             if span.kind == "LLM":
-                for msg in span.llm_input_messages:
-                    if msg.content:
-                        parts.append(f"[{msg.role}] {msg.content}")
-                for msg in span.llm_output_messages:
-                    if msg.content:
-                        parts.append(f"[{msg.role}] {msg.content}")
+                inputs, outputs = span.llm_input_messages, span.llm_output_messages
+                messages = [*history.added_messages(inputs, outputs), *outputs]
+                if any(m.content for m in [*inputs, *outputs]):
+                    parts.extend(f"[{m.role}] {m.content}" for m in messages if m.content)
+                else:
+                    parts.extend(_input_output_lines(span))
             elif span.kind == "TOOL":
                 name = span.tool_name or span.name
                 if span.tool_parameters is not None:
@@ -239,11 +244,18 @@ class OpenInferenceTrace(BaseModel):
                 for doc in span.retrieval_documents:
                     if doc.content:
                         parts.append(f"[retrieved:{doc.id or '?'}] {doc.content}")
+        if not parts:
+            # Nothing decoded into messages: the outermost spans usually still
+            # carry the request and the answer.
+            ids = {s.span_id for s in spans}
+            for span in spans:
+                if span.parent_span_id not in ids:
+                    parts.extend(_input_output_lines(span))
         full_text = "\n".join(parts)
 
         tool_calls = [
             ToolCall(name=s.tool_name or s.name, arguments=s.tool_parameters or {})
-            for s in self.spans
+            for s in spans
             if s.kind == "TOOL"
         ]
 
@@ -286,6 +298,51 @@ class TraceLike(BaseModel):
 class Verdict(BaseModel):
     positive: bool
     extra: dict[str, Any] = Field(default_factory=dict)
+
+
+class _LLMHistory:
+    """Finds what each LLM call adds to the conversation of an earlier one.
+
+    Only a call that starts with the *entire* input of an earlier call counts as
+    a continuation. A call with trimmed, reset or different history keeps all of
+    its input, so modes such as "lost the conversation" can still see that.
+    """
+
+    def __init__(self) -> None:
+        self._outputs_by_input: dict[int, list[Message]] = {}
+
+    def added_messages(self, inputs: list[Message], outputs: list[Message]) -> list[Message]:
+        prefix_keys = [0]
+        for message in inputs:
+            prefix_keys.append(hash((prefix_keys[-1], message.role, message.content)))
+        added = inputs
+        for length in range(len(inputs), 0, -1):
+            earlier_outputs = self._outputs_by_input.get(prefix_keys[length])
+            if earlier_outputs is None:
+                continue
+            added = inputs[length:]
+            if added[: len(earlier_outputs)] == earlier_outputs:
+                added = added[len(earlier_outputs) :]
+            break
+        if inputs:
+            self._outputs_by_input[prefix_keys[-1]] = outputs
+        return added
+
+
+def _input_output_lines(span: Span) -> list[str]:
+    values = [(label, span.attributes.get(f"{label}.value")) for label in ("input", "output")]
+    return [f"[{label}] {v}" for label, v in values if isinstance(v, str) and v.strip()]
+
+
+def _message_content(raw: dict[str, Any]) -> str | None:
+    """`message.content`, or the text parts of a multi-part message."""
+    content = raw.get("message.content")
+    if isinstance(content, str):
+        return content
+    texts = [
+        part.get("message_content.text") for part in _parse_indexed_attrs(raw, "message.contents")
+    ]
+    return "\n".join(t for t in texts if isinstance(t, str)) or None
 
 
 def _as_optional_str(v: Any) -> str | None:

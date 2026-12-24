@@ -33,7 +33,11 @@ from docket.adapters.base import TraceBackend, Tracker
 from docket.agent.report import render_report
 from docket.agent.review import ReviewOutcome
 from docket.agent.subagents.annotator import Annotator
-from docket.agent.subagents.classifier import Classifier, flatten_classifications
+from docket.agent.subagents.classifier import (
+    Classifier,
+    flatten_classifications,
+    raise_if_judge_is_down,
+)
 from docket.agent.subagents.clusterer import cluster_mode_only, cluster_per_mode
 from docket.agent.subagents.drafter import DEFAULT_QUEUE_DIR, draft_issues
 from docket.agent.subagents.poster import (
@@ -41,6 +45,7 @@ from docket.agent.subagents.poster import (
     DedupOutcome,
     dedup_drafts,
 )
+from docket.detectors.llm_judge import preflight_judge_models
 from docket.errors import BackendError, BudgetExceededError
 from docket.llm import build_embedding_provider, build_provider
 from docket.llm.base import ModelProvider
@@ -182,6 +187,7 @@ async def run_triage_pipeline(
     # failure must not produce a partial run). Mode-only clustering has no
     # embedding provider to validate — that is its point.
     llm_provider.preflight()
+    preflight_judge_models(rubric)
     if clustering == "embedding" and embedding_provider is not None:
         embedding_provider.preflight()
 
@@ -306,6 +312,7 @@ async def run_triage_pipeline(
         traces, rubric, on_progress=_classify_progress
     )
     all_classifications = flatten_classifications(classifications_by_trace)
+    raise_if_judge_is_down(all_classifications, rubric)
     positive_count = sum(1 for c in all_classifications if c.error is None and c.positive)
     error_count = sum(1 for c in all_classifications if c.error is not None)
     log.info(
