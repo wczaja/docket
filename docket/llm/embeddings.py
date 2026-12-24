@@ -23,6 +23,7 @@ import httpx
 import openai
 
 from docket.errors import CredentialError, DetectionError
+from docket.observability.redact import redact
 
 DEFAULT_OPENAI_EMBEDDING_MODEL = "text-embedding-3-small"
 DEFAULT_VOYAGE_EMBEDDING_MODEL = "voyage-3.5-lite"
@@ -100,7 +101,15 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
         if not texts:
             return []
         client = self._get_client()
-        response = await client.embeddings.create(model=self.model, input=texts)
+        try:
+            response = await client.embeddings.create(model=self.model, input=texts)
+        except (openai.AuthenticationError, openai.PermissionDeniedError) as e:
+            raise CredentialError(
+                f"OpenAI rejected the API key for embedding model {self.model!r} "
+                f"(status={e.status_code}): {redact(str(e))}"
+            ) from e
+        except openai.APIError as e:
+            raise DetectionError(f"OpenAI embeddings request failed: {redact(str(e))}") from e
         if len(response.data) != len(texts):
             raise DetectionError(
                 f"OpenAI embeddings returned {len(response.data)} vectors for {len(texts)} inputs"

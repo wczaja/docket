@@ -45,9 +45,21 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   output are now read.
 - Trace text is fenced in judge and drafter prompts and marked as
   untrusted data, and HTML comments are removed from drafted issues.
+- **`--checkpoint` no longer loses issues.** Traces were marked as done
+  before clustering and drafting, so if either failed, the resumed run
+  found nothing to do. They are now marked last.
+- A drafting failure no longer discards the run. The model gets three
+  tries per cluster, then the issue is written from a template.
+- **`docket serve` survives any failed tick.** An embeddings outage used
+  to kill it. A window over the trace or cost budget used to be retried
+  with the time since added, so it could never succeed; it is now split,
+  and later ticks catch up.
+- `docket serve --backend demo` works, as documented.
 
 ### Added
 
+- `docket serve` saves its position in the queue directory and carries on
+  from there after a restart. `--no-resume` turns this off.
 - `--phoenix-project` / `PHOENIX_PROJECT_NAME` on `run`, `serve`, and the
   Phoenix MCP server. docket reads one Phoenix project, `default` unless
   set, and warns when that one is empty but others exist.

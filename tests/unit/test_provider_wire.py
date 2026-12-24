@@ -13,6 +13,7 @@ import pytest
 from docket.errors import CredentialError, DetectionError
 from docket.llm._anthropic import AnthropicProvider
 from docket.llm._openai import OpenAIProvider
+from docket.llm.embeddings import OpenAIEmbeddingProvider
 
 _SCHEMA = {
     "type": "object",
@@ -129,3 +130,20 @@ async def test_openai_rejected_key_is_a_credential_error(status: int) -> None:
     client = openai.AsyncOpenAI(api_key="k", max_retries=0, http_client=http)
     with pytest.raises(CredentialError, match="Incorrect API key"):
         await OpenAIProvider(client=client).structured_complete("s", "u", _SCHEMA)
+
+
+@pytest.mark.parametrize(
+    ("status", "error"), [(500, DetectionError), (400, DetectionError), (401, CredentialError)]
+)
+async def test_openai_embedding_failure_is_a_docket_error(
+    status: int, error: type[Exception]
+) -> None:
+    """The raw SDK error went uncaught: a traceback in `run`, a dead `serve`."""
+    http = httpx.AsyncClient(
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(status, json={"error": {"message": "nope"}})
+        )
+    )
+    client = openai.AsyncOpenAI(api_key="k", max_retries=0, http_client=http)
+    with pytest.raises(error, match="nope"):
+        await OpenAIEmbeddingProvider(client=client).embed(["text"])

@@ -10,10 +10,12 @@ from typing import Any
 
 import pytest
 
+from docket.agent.subagents import drafter as drafter_module
 from docket.agent.subagents.drafter import draft_issues
-from docket.errors import DetectionError
+from docket.errors import CredentialError
 from docket.llm.base import ModelProvider
 from docket.models.cluster import Cluster, ClusterStats
+from docket.models.issue import IssueProvenance
 from docket.rubric.spec import Detection, Mode, Rubric, RubricMetadata, TriageConfig
 
 
@@ -188,14 +190,48 @@ async def test_draft_priority_is_none_when_severity_unmapped(tmp_path: Path) -> 
     assert drafts[0].priority is None
 
 
-async def test_draft_raises_when_llm_returns_invalid_shape(tmp_path: Path) -> None:
-    provider = _MockProvider([{"not_title": 1, "not_body": 2}])
-    rubric = _rubric_with_mode()
-    with pytest.raises(DetectionError, match="did not return title/body"):
+async def test_failing_model_costs_neither_its_own_issue_nor_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[float] = []
+
+    async def no_wait(delay: float) -> None:
+        waits.append(delay)
+
+    monkeypatch.setattr(drafter_module.asyncio, "sleep", no_wait)
+    bad = {"not_title": 1, "not_body": 2}
+    good = {"title": "A good title", "body": "B" * 50}
+    provider = _MockProvider([bad, bad, bad, bad, good])
+
+    drafts = await draft_issues(
+        [_cluster("always-bad"), _cluster("bad-once")],
+        rubric=_rubric_with_mode(),
+        llm_provider=provider,
+        run_id="r-1",
+        output_dir=tmp_path,
+    )
+
+    assert waits == [1.0, 2.0, 1.0]
+    template, drafted = drafts
+    assert drafted.title == "A good title"
+    assert template.cluster_id == "always-bad"
+    assert _cluster().representative_excerpt in template.body
+    assert "from a template because the drafting model failed" in template.body
+    assert "did not return title/body" in template.body
+    assert IssueProvenance.parse_from_body(template.body) is not None
+    assert (tmp_path / "always-bad.json").exists()
+
+
+async def test_rejected_key_still_stops_drafting(tmp_path: Path) -> None:
+    class _BadKey(_MockProvider):
+        async def structured_complete(self, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
+            raise CredentialError("key rejected")
+
+    with pytest.raises(CredentialError, match="key rejected"):
         await draft_issues(
             [_cluster()],
-            rubric=rubric,
-            llm_provider=provider,
+            rubric=_rubric_with_mode(),
+            llm_provider=_BadKey([]),
             run_id="r-1",
             output_dir=tmp_path,
         )

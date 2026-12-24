@@ -1,10 +1,12 @@
 """docket CLI."""
 
 import asyncio
+import dataclasses
 import logging
 import re
 import sys
 import time
+import traceback
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,21 +15,29 @@ from typing import Any
 import click
 
 from docket import __version__
+from docket.agent.subagents.drafter import DEFAULT_QUEUE_DIR
 from docket.agent.triage import TriageResult, run_triage_pipeline
 from docket.config import Config
-from docket.errors import BudgetExceededError, ConfigError, DocketError
+from docket.errors import (
+    BudgetExceededError,
+    ConfigError,
+    CredentialError,
+    DocketError,
+)
 from docket.llm import (
     DEFAULT_ANTHROPIC_MODEL,
     DEFAULT_OPENAI_MODEL,
     build_embedding_provider,
     build_provider,
 )
+from docket.observability import redact
 from docket.rubric.loader import load_rubric
 from docket.rubric.registry import is_builtin_uri
 from docket.rubric.spec import Rubric
 from docket.rubric.validator import validate_rubric_yaml
 from docket.runtime import build_backend, build_tracker, resolve_backend_id
 from docket.self_test import run_self_test
+from docket.serve import ServePosition, run_tick
 
 DEFAULT_MAX_TRACES_PER_RUN = 1000
 
@@ -1471,7 +1481,7 @@ _SHARED_PIPELINE_OPTIONS: list[Any] = [
     ),
     click.option(
         "--backend",
-        type=click.Choice(["phoenix", "langfuse", "langsmith"]),
+        type=click.Choice(["phoenix", "langfuse", "langsmith", "demo"]),
         default=None,
         help="Override the trace backend. Supports: phoenix, langfuse, langsmith.",
     ),
@@ -1894,6 +1904,13 @@ async def _serve_tick(
     "windows tile exactly — no gaps, no overlap.",
 )
 @click.option(
+    "--resume/--no-resume",
+    default=True,
+    help="Start where the last `serve` with this backend and rubric stopped "
+    "(saved under the queue directory). --no-resume starts with the trailing "
+    "--interval instead.",
+)
+@click.option(
     "--max-ticks",
     type=click.IntRange(1),
     default=None,
@@ -1942,18 +1959,21 @@ def serve(  # noqa: PLR0913 -- CLI options form one logical unit
     embedding_uri: str | None,
     clustering: str,
     interval: str,
+    resume: bool,
     max_ticks: int | None,
     verbose: int,
     quiet: bool,
 ) -> None:
     """Run the triage pipeline on a fixed cadence (daemon mode).
 
-    Tick i processes the window [last successful tick's end, now]; the first
-    tick processes the trailing --interval. A failed tick logs the error and
-    does NOT advance the window, so the next tick retries the union — no
-    traces are silently dropped. Config and credential errors exit
-    immediately (they don't fix themselves); stop the daemon with Ctrl-C or
-    SIGTERM.
+    Tick i processes the window [last successful tick's end, now]. That
+    position is saved, so a restarted daemon carries on where it stopped; the
+    very first tick processes the trailing --interval. A failed tick logs the
+    error and does NOT advance the window, so the next tick retries the union
+    — no traces are silently dropped. When a window exceeds the trace or cost
+    budget, the tick processes as much of it as fits and later ticks catch up.
+    Config and credential errors exit immediately (they don't fix
+    themselves); stop the daemon with Ctrl-C or SIGTERM.
 
     Interactive flags (--review, --dry-run) and --agent mode are
     deliberately not available here: serve is a production surface and the
@@ -1998,56 +2018,103 @@ def serve(  # noqa: PLR0913 -- CLI options form one logical unit
         )
 
     def _loop() -> None:
-        last_until = datetime.now(UTC) - interval_td
+        try:
+            inv = _resolve()
+        except DocketError as e:
+            # Whatever is wrong at startup is permanent (design §4.4).
+            click.echo(f"ERROR: {e}", err=True)
+            sys.exit(1)
+        position = ServePosition(
+            queue_dir if queue_dir is not None else DEFAULT_QUEUE_DIR,
+            [
+                inv.backend_id,
+                phoenix_url,
+                phoenix_project,
+                langfuse_host,
+                langsmith_endpoint,
+                langsmith_project,
+                str(config_path.resolve()),
+                inv.rubric.metadata.name,
+            ],
+        )
+        done_until = position.load() if resume else None
+        if done_until is not None:
+            log.info("serve: resuming from %s (%s)", done_until.isoformat(), position.path)
+        else:
+            done_until = datetime.now(UTC) - interval_td
+
+        def _run_window(
+            since_dt: datetime, until_dt: datetime, trace_cap: int, sample: int | None
+        ) -> TriageResult:
+            log.info("serve: window [%s, %s]", since_dt.isoformat(), until_dt.isoformat())
+            # New adapters for each run: it closes the ones it used.
+            return asyncio.run(
+                _serve_tick(
+                    dataclasses.replace(_resolve(), max_traces=trace_cap),
+                    since_dt=since_dt,
+                    until_dt=until_dt,
+                    annotate=annotate,
+                    batch_size=batch_size,
+                    concurrency=concurrency,
+                    queue_dir=queue_dir,
+                    sample_count=sample if sample is not None else sample_count,
+                    sample_strategy=sample_strategy,
+                    checkpoint=checkpoint,
+                    embedding_uri=embedding_uri,
+                    clustering=clustering,
+                )
+            )
+
         ticks_completed = 0
         while True:
-            until_dt = datetime.now(UTC)
+            tick_start = datetime.now(UTC)
+
+            def _on_done(end: datetime, result: TriageResult) -> None:
+                nonlocal done_until
+                if result.run_report.trace_count or end == tick_start:  # noqa: B023
+                    click.echo(result.report_markdown)
+                done_until = end
+                position.save(end)
+
+            log.info("serve: tick %d", ticks_completed + 1)
             try:
-                inv = _resolve()
-            except DocketError as e:
-                # Config/credential errors are permanent; fail fast rather
-                # than burning ticks (design §4.4).
+                run_tick(
+                    _run_window,
+                    since=done_until,
+                    until=tick_start,
+                    max_traces=_resolve().max_traces,
+                    on_done=_on_done,
+                )
+            except (ConfigError, CredentialError) as e:
+                # These don't fix themselves; fail fast rather than burning
+                # ticks (design §4.4). The saved position survives.
                 click.echo(f"ERROR: {e}", err=True)
                 sys.exit(1)
-            log.info(
-                "serve tick %d: window [%s, %s]",
-                ticks_completed + 1,
-                last_until.isoformat(),
-                until_dt.isoformat(),
-            )
-            try:
-                result = asyncio.run(
-                    _serve_tick(
-                        inv,
-                        since_dt=last_until,
-                        until_dt=until_dt,
-                        annotate=annotate,
-                        batch_size=batch_size,
-                        concurrency=concurrency,
-                        queue_dir=queue_dir,
-                        sample_count=sample_count,
-                        sample_strategy=sample_strategy,
-                        checkpoint=checkpoint,
-                        embedding_uri=embedding_uri,
-                        clustering=clustering,
-                    )
-                )
-            except DocketError as e:
+            except Exception as e:  # noqa: BLE001 -- a daemon outlives any one tick
+                # Frames only: the message of an unexpected error may quote a
+                # trace, so it has to go through redact().
+                expected = isinstance(e, DocketError)
+                frames = "" if expected else "\n" + "".join(traceback.format_tb(e.__traceback__))
                 log.error(
-                    "serve tick failed: %s -- window [%s, %s] will be retried on the next tick",
-                    e,
-                    last_until.isoformat(),
-                    until_dt.isoformat(),
+                    "serve tick failed: %s: %s -- everything since %s will be retried "
+                    "on the next tick%s",
+                    type(e).__name__,
+                    redact(str(e)),
+                    done_until.isoformat(),
+                    frames,
                 )
             else:
-                click.echo(result.report_markdown)
-                last_until = until_dt
+                if done_until < tick_start:
+                    log.warning(
+                        "serve: %s behind. Each tick keeps to the budget for one run; if this "
+                        "keeps growing, raise --max-traces, pass --sample, or shorten --interval.",
+                        str(tick_start - done_until).partition(".")[0],
+                    )
             ticks_completed += 1
             if max_ticks is not None and ticks_completed >= max_ticks:
                 log.info("serve: reached --max-ticks %d, exiting", max_ticks)
                 return
-            next_fire = until_dt + interval_td
-            delay = (next_fire - datetime.now(UTC)).total_seconds()
+            delay = (tick_start + interval_td - datetime.now(UTC)).total_seconds()
             if delay > 0:
                 time.sleep(delay)
 

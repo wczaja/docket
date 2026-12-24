@@ -172,7 +172,7 @@ embedder = build_embedding_provider(DEFAULT_EMBEDDING_URI)
 `ModelProvider` is one method:
 `async structured_complete(system: str, user: str, schema: dict) -> dict` —
 the schema (JSON Schema draft 2020-12) is enforced via the provider's
-native mechanism (Anthropic forced tool use; OpenAI `response_format`),
+native mechanism (Anthropic tool use; OpenAI `response_format`),
 raising `DetectionError` on enforcement failure. Implement this ABC to
 plug in any other provider; constructors accept `api_key=None` (falls
 back to the SDK's environment lookup) and an injectable `client` for
@@ -247,6 +247,7 @@ Everything raised on purpose derives from `DocketError`:
 | `RubricError` → `RubricValidationError`, `RubricImportError` | rubric schema / import problems |
 | `DetectionError` | a detector or provider structured-output failure |
 | `BackendError` | trace-backend call failed (after retries) |
+| `WindowTooLargeError` | a `BackendError`: the window holds more traces than the adapter lists in one go |
 | `TrackerError` | tracker call failed (after retries) |
 | `BudgetExceededError` | trace cap or cost ceiling tripped pre-fetch |
 

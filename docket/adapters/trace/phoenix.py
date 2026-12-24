@@ -21,7 +21,7 @@ import httpx
 
 from docket.adapters._retry import request_with_retry
 from docket.adapters.base import TraceBackend
-from docket.errors import BackendError
+from docket.errors import BackendError, WindowTooLargeError
 from docket.models.classification import Annotation
 from docket.models.trace import Event, OpenInferenceTrace, Span, Status
 from docket.observability import redact
@@ -286,7 +286,7 @@ class PhoenixAdapter(TraceBackend):
                     "docket cannot page past them without skipping some."
                 )
             params["start_time"] = resume_at
-        raise _page_cap_error("listing traces", max_traces, "traces")
+        raise WindowTooLargeError(_page_cap_message("listing traces", max_traces, "traces"))
 
     async def _collect_spans(
         self, trace_id: str, *, roots_only: bool = False
@@ -331,7 +331,7 @@ class PhoenixAdapter(TraceBackend):
             collected.extend(page)
             if cursor is None:
                 return collected
-        raise _page_cap_error(context, _MAX_PAGES * int(params["limit"]), "records")
+        raise BackendError(_page_cap_message(context, _MAX_PAGES * int(params["limit"]), "records"))
 
     async def _resolve_anchor_span_id(self, trace_id: str) -> str:
         """The span that carries docket's annotations for this trace.
@@ -419,8 +419,8 @@ def _version_hint(base_url: str) -> str:
     )
 
 
-def _page_cap_error(context: str, cap: int, noun: str) -> BackendError:
-    return BackendError(
+def _page_cap_message(context: str, cap: int, noun: str) -> str:
+    return (
         f"Phoenix: {context} exceeded the safety cap of {cap} {noun} with more pages "
         "remaining; narrow the time window and re-run rather than truncating silently."
     )

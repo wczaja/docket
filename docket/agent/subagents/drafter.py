@@ -13,6 +13,7 @@ tracker-write fallback. The drafter doesn't do tracker dedup yet (no
 
 import asyncio
 import json
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,10 @@ from docket.models.issue import (
 )
 from docket.observability import redact
 from docket.rubric.spec import Mode, Rubric
+
+log = logging.getLogger(__name__)
+
+_MAX_ATTEMPTS = 3
 
 DEFAULT_QUEUE_DIR = Path.home() / ".docket" / "queued-issues"
 
@@ -90,7 +95,7 @@ async def draft_issues(
         mode = modes_by_id.get(cluster.mode_id)
         if mode is None:
             continue
-        draft = await _draft_one(
+        draft = await _draft_with_retry(
             cluster=cluster,
             mode=mode,
             llm_provider=llm_provider,
@@ -105,7 +110,7 @@ async def draft_issues(
     return drafts
 
 
-async def _draft_one(
+async def _draft_with_retry(
     *,
     cluster: Cluster,
     mode: Mode,
@@ -114,18 +119,78 @@ async def _draft_one(
     run_id: str,
     priority: str | None = None,
 ) -> IssueDraft:
-    user_prompt = _build_user_prompt(cluster, mode)
+    """Draft with the model; if it keeps failing, fall back to a template.
+
+    By now the cluster has been paid for and may already be annotated, so one
+    refusal or malformed answer must cost neither this issue nor the others.
+    """
+    error: DetectionError | None = None
+    for attempt in range(_MAX_ATTEMPTS):
+        if attempt:
+            await asyncio.sleep(2.0 ** (attempt - 1))
+        try:
+            title, body = await _ask_model(cluster, mode, llm_provider)
+            break
+        except DetectionError as e:
+            error = e
+    else:
+        log.warning(
+            "drafting cluster %s failed %d times (%s); using a template instead",
+            cluster.cluster_id,
+            _MAX_ATTEMPTS,
+            redact(str(error)),
+        )
+        title, body = _template_draft(cluster, mode, reason=str(error))
+    return _build_draft(
+        title,
+        body,
+        cluster=cluster,
+        rubric_version=rubric_version,
+        run_id=run_id,
+        priority=priority,
+    )
+
+
+async def _ask_model(cluster: Cluster, mode: Mode, llm_provider: ModelProvider) -> tuple[str, str]:
     result = await llm_provider.structured_complete(
         system=_SYSTEM_PROMPT,
-        user=user_prompt,
+        user=_build_user_prompt(cluster, mode),
         schema=_DRAFT_SCHEMA,
     )
     title = result.get("title")
     body = result.get("body")
-    if not isinstance(title, str) or not isinstance(body, str):
+    if not isinstance(title, str) or not isinstance(body, str) or not title.strip():
         raise DetectionError(
             f"Drafter LLM did not return title/body strings for cluster {cluster.cluster_id!r}"
         )
+    return title, body
+
+
+def _template_draft(cluster: Cluster, mode: Mode, *, reason: str) -> tuple[str, str]:
+    name = mode.name or mode.id
+    parts = [f"{cluster.stats.size} similar traces hit the `{mode.id}` failure mode."]
+    if mode.description:
+        parts.append(mode.description.strip())
+    if cluster.representative_excerpt:
+        # Indented, so that nothing in the evidence is rendered as markup.
+        evidence = cluster.representative_excerpt.strip().replace("\n", "\n    ")
+        parts.append(f"**Representative evidence:**\n\n    {evidence}")
+    parts.append(
+        "_docket wrote this from a template because the drafting model failed: "
+        f"{' '.join(reason.split())}_"
+    )
+    return f"{name}: {cluster.stats.size} similar failures", "\n\n".join(parts)
+
+
+def _build_draft(
+    title: str,
+    body: str,
+    *,
+    cluster: Cluster,
+    rubric_version: str,
+    run_id: str,
+    priority: str | None,
+) -> IssueDraft:
     # The evidence was redacted on the way in; do it again on the way out, since
     # the body goes to the queue files and then to a tracker.
     title = redact(title.strip())

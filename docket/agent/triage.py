@@ -46,7 +46,7 @@ from docket.agent.subagents.poster import (
     dedup_drafts,
 )
 from docket.detectors.llm_judge import preflight_judge_models
-from docket.errors import BackendError, BudgetExceededError
+from docket.errors import BackendError, BudgetExceededError, ConfigError
 from docket.llm import build_embedding_provider, build_provider
 from docket.llm.base import ModelProvider
 from docket.llm.embeddings import EmbeddingProvider
@@ -146,7 +146,7 @@ async def run_triage_pipeline(
       - `sample_count` + `sample_strategy`: cap per-run work at N traces,
         sampled from the window. Seeded by `run_id` so sampling is
         reproducible across re-runs.
-      - `checkpoint`: write sentinel annotations after each trace and
+      - `checkpoint`: write sentinel annotations once issues are drafted and
         skip already-processed traces on resume. Requires backend write
         access; implies write_annotations behavior for the sentinel
         regardless of mode outcomes.
@@ -240,7 +240,9 @@ async def run_triage_pipeline(
         raise BudgetExceededError(
             f"{len(trace_ids)} candidate traces exceed max_traces_per_run={max_traces}. "
             "Narrow the time window, pass --sample N, or raise max_traces_per_run "
-            "in docket.yaml. Refusing to truncate silently."
+            "in docket.yaml. Refusing to truncate silently.",
+            trace_count=len(trace_ids),
+            allowed_traces=max_traces,
         )
 
     # Dollar budget gate (design §8.1 decision 5): same estimate as
@@ -256,7 +258,7 @@ async def run_triage_pipeline(
                 batch_size=batch_size,
             )
         except ValueError as e:
-            raise BudgetExceededError(
+            raise ConfigError(
                 f"max_estimated_cost_usd={max_estimated_cost_usd} is set but the "
                 f"run cost could not be estimated: {e}"
             ) from e
@@ -265,7 +267,11 @@ async def run_triage_pipeline(
                 f"estimated LLM cost ${estimate.estimated_usd:.4f} exceeds "
                 f"max_estimated_cost_usd={max_estimated_cost_usd}. Narrow the "
                 "time window, pass --sample N, or raise max_estimated_cost_usd "
-                "in docket.yaml. Refusing to run."
+                "in docket.yaml. Refusing to run.",
+                trace_count=len(trace_ids),
+                allowed_traces=int(
+                    len(trace_ids) * max_estimated_cost_usd / estimate.estimated_usd
+                ),
             )
 
     # 2. Fetch and classify (concurrency from --concurrency).
@@ -330,54 +336,6 @@ async def run_triage_pipeline(
         annotations_written = await annotator.annotate_positive(all_classifications, rubric)
         log.info("annotations written: %d", annotations_written)
 
-    # 3a. Checkpoint sentinels. Written only AFTER the annotate stage so an
-    # annotation-stage abort never checkpoints traces whose annotations were
-    # not written (that would be a forbidden partial-write resume, design
-    # §4.4). Traces whose every classification errored (`unprocessed`) are
-    # excluded so they get retried on the next resume.
-    if checkpoint and classifications_by_trace:
-        checkpointable = [
-            tid
-            for tid, items in classifications_by_trace.items()
-            if not items or any(c.error is None for c in items)
-        ]
-        unprocessed_count = len(classifications_by_trace) - len(checkpointable)
-        if unprocessed_count:
-            log.warning(
-                "%d trace(s) had every mode error and were left un-checkpointed "
-                "for retry on resume",
-                unprocessed_count,
-            )
-        log.info(
-            "writing %d sentinel annotations for resumability",
-            len(checkpointable),
-        )
-        sem = asyncio.Semaphore(concurrency)
-        sentinel_failures = 0
-
-        async def _mark_one(trace_id: str) -> None:
-            nonlocal sentinel_failures
-            async with sem:
-                try:
-                    await backend.mark_trace_processed(
-                        trace_id, run_id=final_run_id, rubric_version=rubric_version
-                    )
-                except Exception as e:  # noqa: BLE001 -- adapter errors vary by backend
-                    sentinel_failures += 1
-                    log.warning(
-                        "sentinel write failed for trace %s (will reclassify on resume): %s",
-                        trace_id,
-                        e,
-                    )
-
-        await asyncio.gather(*(_mark_one(tid) for tid in checkpointable))
-        if sentinel_failures:
-            log.warning(
-                "%d/%d sentinel writes failed; those traces will be reclassified on resume",
-                sentinel_failures,
-                len(checkpointable),
-            )
-
     # 4. Cluster.
     log.info("clustering positive classifications (%s)", clustering)
     if clustering == "mode-only":
@@ -434,6 +392,55 @@ async def run_triage_pipeline(
             auto_post_threshold=auto_post_threshold,
         )
         log.info("tracker dedup complete (%d outcomes)", len(dedup_outcomes))
+
+    # 5c. Checkpoint sentinels. A marked trace is skipped on resume, so this
+    # comes last: after its annotations are written (design §4.4 forbids a
+    # partial-write resume) and its issue is drafted. Marking earlier meant
+    # that a failure while clustering or drafting lost the issue for good.
+    # Traces whose every classification errored (`unprocessed`) are excluded so
+    # they get retried on the next resume.
+    if checkpoint and classifications_by_trace:
+        checkpointable = [
+            tid
+            for tid, items in classifications_by_trace.items()
+            if not items or any(c.error is None for c in items)
+        ]
+        unprocessed_count = len(classifications_by_trace) - len(checkpointable)
+        if unprocessed_count:
+            log.warning(
+                "%d trace(s) had every mode error and were left un-checkpointed "
+                "for retry on resume",
+                unprocessed_count,
+            )
+        log.info(
+            "writing %d sentinel annotations for resumability",
+            len(checkpointable),
+        )
+        sem = asyncio.Semaphore(concurrency)
+        sentinel_failures = 0
+
+        async def _mark_one(trace_id: str) -> None:
+            nonlocal sentinel_failures
+            async with sem:
+                try:
+                    await backend.mark_trace_processed(
+                        trace_id, run_id=final_run_id, rubric_version=rubric_version
+                    )
+                except Exception as e:  # noqa: BLE001 -- adapter errors vary by backend
+                    sentinel_failures += 1
+                    log.warning(
+                        "sentinel write failed for trace %s (will reclassify on resume): %s",
+                        trace_id,
+                        e,
+                    )
+
+        await asyncio.gather(*(_mark_one(tid) for tid in checkpointable))
+        if sentinel_failures:
+            log.warning(
+                "%d/%d sentinel writes failed; those traces will be reclassified on resume",
+                sentinel_failures,
+                len(checkpointable),
+            )
 
     # Tracker write failures are contained per draft (design §4.4): surface
     # them in the run report instead of aborting. `failure_reason` is already
