@@ -16,6 +16,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   which Phoenix rejects with HTTP 415, so nothing was ingested.
 - `docker-compose.yml` and the nightly integration workflow no longer use
   a Phoenix healthcheck that could never pass (the image has no `wget`).
+- **Redaction covers secrets, not only PII.** Card numbers, API keys,
+  tokens, private keys, and password values used to pass through, so a
+  rubric that detects leaks copied the leak into the drafted issue. They
+  are now redacted from judge and drafter prompts, embeddings input,
+  annotations, drafted issues, queue files, and eval cases.
+- Redaction takes linear time. 200 KB of base64 used to block for 6.6s.
 
 ### Added
 

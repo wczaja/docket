@@ -24,6 +24,7 @@ from docket.models.issue import (
     IssueProvenance,
     make_labels,
 )
+from docket.observability import redact
 from docket.rubric.spec import Mode, Rubric
 
 DEFAULT_QUEUE_DIR = Path.home() / ".docket" / "queued-issues"
@@ -118,6 +119,10 @@ async def _draft_one(
         raise DetectionError(
             f"Drafter LLM did not return title/body strings for cluster {cluster.cluster_id!r}"
         )
+    # The evidence was redacted on the way in; do it again on the way out, since
+    # the body goes to the queue files and then to a tracker.
+    title = redact(title.strip())
+    body = redact(body)
     provenance = IssueProvenance(
         rubric_version=rubric_version,
         mode_id=cluster.mode_id,
@@ -136,7 +141,7 @@ async def _draft_one(
         severity=cluster.severity,
         representative_trace_id=cluster.representative_trace_id,
         member_trace_ids=list(cluster.member_trace_ids),
-        title=title.strip(),
+        title=title,
         body=full_body,
         labels=labels,
         priority=priority,

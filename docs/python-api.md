@@ -255,9 +255,11 @@ thrown deliberately.
 
 ## Observability (`docket.observability`)
 
-- `redact(text: str) -> str` — the PII scrub (emails, phones, SSNs,
-  account numbers) applied before logging and judge input. Call it on
-  anything user-derived you log yourself.
+- `redact(text: str) -> str` — the PII and secret scrub (emails, phones,
+  SSNs, account and card numbers, API keys, tokens, passwords) applied
+  before logging and judge input. Call it on anything user-derived you
+  log yourself. `redact_value(value)` does the same for every string
+  inside a JSON-like value.
 - `configure_instrumentation(endpoint=...)` — context manager; while
   active, the pipeline emits its own OpenInference spans via OTLP
   (defaults target a local Phoenix at `http://localhost:6006`).
