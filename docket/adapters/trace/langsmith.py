@@ -33,6 +33,7 @@ from typing import Any, cast
 import httpx
 
 from docket.adapters._retry import request_with_retry
+from docket.adapters._url import path_segment
 from docket.adapters.base import TraceBackend
 from docket.errors import BackendError
 from docket.models.classification import Annotation
@@ -202,7 +203,8 @@ class LangsmithAdapter(TraceBackend):
         return ids
 
     async def get_trace(self, trace_id: str) -> OpenInferenceTrace:
-        response = await self._request("GET", f"/api/v1/runs/{trace_id}", idempotent=True)
+        segment = path_segment(trace_id, what="LangSmith run ID", error_cls=BackendError)
+        response = await self._request("GET", f"/api/v1/runs/{segment}", idempotent=True)
         if response.status_code >= 400:
             raise BackendError(
                 f"LangSmith get_trace({trace_id!r}) failed with "

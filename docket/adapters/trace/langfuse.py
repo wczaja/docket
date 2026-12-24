@@ -28,6 +28,7 @@ from typing import Any, cast
 import httpx
 
 from docket.adapters._retry import request_with_retry
+from docket.adapters._url import path_segment
 from docket.adapters.base import TraceBackend
 from docket.errors import BackendError
 from docket.models.classification import Annotation
@@ -124,10 +125,11 @@ class LangfuseAdapter(TraceBackend):
 
     async def get_trace(self, trace_id: str) -> OpenInferenceTrace:
         client = self._get_client()
+        segment = path_segment(trace_id, what="Langfuse trace ID", error_cls=BackendError)
         response = await request_with_retry(
             client,
             "GET",
-            f"/api/public/traces/{trace_id}",
+            f"/api/public/traces/{segment}",
             error_cls=BackendError,
             idempotent=True,
         )

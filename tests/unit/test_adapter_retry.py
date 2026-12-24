@@ -189,3 +189,24 @@ async def test_retry_after_header_caps_sleep() -> None:
             client, "GET", "/x", error_cls=BackendError, max_delay=60.0, sleep=record_sleep
         )
     assert slept == [60.0]
+
+
+# --- redirects --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("method", ["GET", "POST", "PATCH"])
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+async def test_redirect_is_an_error_and_is_not_followed(method: str, status: int) -> None:
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(str(request.url))
+        return httpx.Response(status, headers={"Location": "http://t/repositories/9?sig=abc"})
+
+    async with _client(handler) as client:
+        with pytest.raises(TrackerError, match=f"redirected .{status}.*repositories/9") as excinfo:
+            await request_with_retry(
+                client, method, "/x", error_cls=TrackerError, idempotent=True, sleep=_no_sleep
+            )
+    assert calls == ["http://t/x"]
+    assert "sig=abc" not in str(excinfo.value)

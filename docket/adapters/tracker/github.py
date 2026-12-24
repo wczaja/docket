@@ -32,6 +32,7 @@ from typing import Any, cast
 import httpx
 
 from docket.adapters._retry import request_with_retry
+from docket.adapters._url import checked_id
 from docket.adapters.base import Tracker
 from docket.errors import TrackerError
 from docket.models.issue import Issue, IssueDraft, IssuePatch, IssueState
@@ -43,6 +44,7 @@ DEFAULT_GITHUB_API = "https://api.github.com"
 
 _DEFAULT_PAGE_SIZE = 50
 _MAX_PAGES = 20
+_ISSUE_NUMBER_RE = re.compile(r"[0-9]+")
 _LINK_NEXT_RE = re.compile(r'<(?P<url>[^>]+)>;\s*rel="next"')
 
 
@@ -208,7 +210,7 @@ class GitHubAdapter(Tracker):
         # Full-replace of the patched fields → safe to retry on 5xx/timeouts.
         response = await self._request(
             "PATCH",
-            f"/repos/{self.repo_path}/issues/{issue_id}",
+            f"/repos/{self.repo_path}/issues/{_issue_number(issue_id)}",
             idempotent=True,
             json_body=body,
         )
@@ -221,7 +223,7 @@ class GitHubAdapter(Tracker):
     async def comment_on_issue(self, issue_id: str, comment: str) -> None:
         response = await self._request(
             "POST",
-            f"/repos/{self.repo_path}/issues/{issue_id}/comments",
+            f"/repos/{self.repo_path}/issues/{_issue_number(issue_id)}/comments",
             idempotent=False,
             json_body={"body": comment},
         )
@@ -233,7 +235,7 @@ class GitHubAdapter(Tracker):
 
     async def _fetch_issue(self, issue_id: str) -> Issue:
         response = await self._request(
-            "GET", f"/repos/{self.repo_path}/issues/{issue_id}", idempotent=True
+            "GET", f"/repos/{self.repo_path}/issues/{_issue_number(issue_id)}", idempotent=True
         )
         if response.status_code >= 400:
             raise TrackerError(
@@ -267,6 +269,12 @@ class GitHubAdapter(Tracker):
             labels=labels,
             state=state,
         )
+
+
+def _issue_number(issue_id: str) -> str:
+    return checked_id(
+        issue_id, _ISSUE_NUMBER_RE, what="GitHub issue number", error_cls=TrackerError
+    )
 
 
 def _parse_json_dict(response: httpx.Response, *, context: str) -> dict[str, Any]:

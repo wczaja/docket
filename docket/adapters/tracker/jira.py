@@ -40,11 +40,13 @@ Endpoints (Cloud / DC):
 import base64
 import json
 import logging
+import re
 from typing import Any, Literal, cast
 
 import httpx
 
 from docket.adapters._retry import request_with_retry
+from docket.adapters._url import checked_id
 from docket.adapters.base import Tracker
 from docket.errors import TrackerError
 from docket.models.issue import Issue, IssueDraft, IssuePatch, IssueState
@@ -56,6 +58,7 @@ Deployment = Literal["cloud", "datacenter"]
 
 _DEFAULT_PAGE_SIZE = 50
 _MAX_PAGES = 20
+_ISSUE_ID_RE = re.compile(r"[A-Za-z0-9_]+(?:-[0-9]+)?")  # "10042" or "PROJ-7"
 
 # P1..P4 → Jira's default priority scheme names. Any other non-empty draft
 # priority is passed through verbatim as the priority name.
@@ -211,7 +214,7 @@ class JiraAdapter(Tracker):
             # Full-replace update → safe to retry on 5xx/timeouts.
             response = await self._request(
                 "PUT",
-                f"/rest/api/{self.api_version}/issue/{issue_id}",
+                f"/rest/api/{self.api_version}/issue/{_checked_issue_id(issue_id)}",
                 idempotent=True,
                 json_body={"fields": fields},
             )
@@ -227,7 +230,7 @@ class JiraAdapter(Tracker):
     async def comment_on_issue(self, issue_id: str, comment: str) -> None:
         response = await self._request(
             "POST",
-            f"/rest/api/{self.api_version}/issue/{issue_id}/comment",
+            f"/rest/api/{self.api_version}/issue/{_checked_issue_id(issue_id)}/comment",
             idempotent=False,
             json_body={"body": self._encode_body(comment)},
         )
@@ -325,7 +328,7 @@ class JiraAdapter(Tracker):
     async def _get_issue(self, issue_id: str) -> Issue:
         response = await self._request(
             "GET",
-            f"/rest/api/{self.api_version}/issue/{issue_id}",
+            f"/rest/api/{self.api_version}/issue/{_checked_issue_id(issue_id)}",
             idempotent=True,
             params={"fields": "summary,description,labels,status"},
         )
@@ -409,6 +412,10 @@ def _detect_deployment(host: str) -> Deployment:
     if ".atlassian.net" in lowered or ".jira.com" in lowered:
         return "cloud"
     return "datacenter"
+
+
+def _checked_issue_id(issue_id: str) -> str:
+    return checked_id(issue_id, _ISSUE_ID_RE, what="Jira issue ID", error_cls=TrackerError)
 
 
 def _escape_jql(value: str) -> str:

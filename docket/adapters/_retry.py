@@ -17,6 +17,9 @@ Semantics:
   (parsed as GMT per RFC 9110) — and is **capped** at `max_delay` so a
   hostile or buggy header can't stall a run for a day.
 - Otherwise: exponential backoff with full jitter, capped at `max_delay`.
+- A redirect raises the typed error. Following one could turn a POST into
+  a GET, or send it to a host the operator didn't configure, and callers
+  that only check for `>= 400` would report a write that never happened.
 - After `max_attempts`, the last response is returned for the caller's
   normal status handling; an exhausted transport-error retry raises the
   caller-supplied typed error instead of leaking raw httpx exceptions.
@@ -32,6 +35,7 @@ from typing import Any
 import httpx
 
 from docket.errors import DocketError
+from docket.observability.redact import redact
 
 DEFAULT_MAX_ATTEMPTS = 8
 DEFAULT_BASE_DELAY = 1.0
@@ -75,6 +79,15 @@ def parse_retry_after(value: str | None, *, max_delay: float = DEFAULT_MAX_DELAY
     return min(max(seconds, 0.0), max_delay)
 
 
+def _redirect_message(method: str, url: str, response: httpx.Response) -> str:
+    target = redact(response.headers.get("Location", "(not given)").partition("?")[0])
+    return (
+        f"{method} {url} was redirected ({response.status_code}) to {target}. docket "
+        "doesn't follow redirects, so nothing was read or written. The server, project "
+        "or repository has probably moved: update the configured URL or name."
+    )
+
+
 async def request_with_retry(  # noqa: PLR0913 -- retry knobs form one logical unit
     client: httpx.AsyncClient,
     method: str,
@@ -114,6 +127,8 @@ async def request_with_retry(  # noqa: PLR0913 -- retry knobs form one logical u
             retryable = response.status_code == 429 or (
                 idempotent and response.status_code in _RETRYABLE_SERVER_STATUSES
             )
+            if response.is_redirect:
+                raise error_cls(_redirect_message(method, url, response))
             if not retryable:
                 return response
         if attempt == max_attempts - 1:

@@ -22,6 +22,12 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   are now redacted from judge and drafter prompts, embeddings input,
   annotations, drafted issues, queue files, and eval cases.
 - Redaction takes linear time. 200 KB of base64 used to block for 6.6s.
+- **Issue and trace IDs can't redirect a request.** The GitHub, Jira,
+  Langfuse, and LangSmith adapters put IDs into URLs unescaped, so an MCP
+  client could pass `../../../other-org/repo/issues/1` as an `issue_id`
+  and have docket edit another repository with your token.
+- A redirect from a backend or tracker is an error. A draft for a renamed
+  GitHub repository used to be reported as posted when no issue existed.
 
 ### Added
 
