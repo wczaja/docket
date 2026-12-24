@@ -95,8 +95,8 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
-- Minimum SDK versions are now `anthropic` 0.84 and `openai` 1.69, which
-  the tracing packages for `--instrument-to` need.
+- Minimum versions are now `anthropic` 0.84, `openai` 1.69, and
+  `opentelemetry-proto` 1.28, which `--instrument-to` needs.
 - **LangSmith uses its v2 API**, because the v1 endpoints shut down in
   February 2027. Self-hosted LangSmith needs 0.16 or later. docket reads
   one project, `default` unless `--langsmith-project` is set; it used to
