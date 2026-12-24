@@ -236,14 +236,22 @@ class OpenInferenceTrace(BaseModel):
                     parts.extend(_input_output_lines(span))
             elif span.kind == "TOOL":
                 name = span.tool_name or span.name
-                if span.tool_parameters is not None:
-                    parts.append(f"[tool:{name}] input: {span.tool_parameters}")
+                # `tool.parameters` is only a dict for tools with named arguments.
+                tool_input = span.tool_parameters
+                if tool_input is None:
+                    tool_input = span.attributes.get("tool.parameters") or span.attributes.get(
+                        "input.value"
+                    )
+                if tool_input is not None:
+                    parts.append(f"[tool:{name}] input: {tool_input}")
                 if span.tool_output:
                     parts.append(f"[tool:{name}] output: {span.tool_output}")
             elif span.kind == "RETRIEVER":
-                for doc in span.retrieval_documents:
-                    if doc.content:
-                        parts.append(f"[retrieved:{doc.id or '?'}] {doc.content}")
+                documents = [d for d in span.retrieval_documents if d.content]
+                for doc in documents:
+                    parts.append(f"[retrieved:{doc.id or '?'}] {doc.content}")
+                if not documents:
+                    parts.extend(_input_output_lines(span))
         if not parts:
             # Nothing decoded into messages: the outermost spans usually still
             # carry the request and the answer.

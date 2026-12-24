@@ -113,7 +113,7 @@ docket run --backend phoenix --phoenix-url http://localhost:6006 \
 |---|---|
 | phoenix | `--phoenix-url` (`PHOENIX_URL`, required), `--phoenix-api-key` (`PHOENIX_API_KEY`), `--phoenix-project` (`PHOENIX_PROJECT_NAME`, default `default`) |
 | langfuse | `--langfuse-host` (`LANGFUSE_HOST`, required), `--langfuse-public-key`, `--langfuse-secret-key` |
-| langsmith | `--langsmith-api-key` (`LANGSMITH_API_KEY`, required), `--langsmith-endpoint` (default `https://api.smith.langchain.com`), `--langsmith-project` |
+| langsmith | `--langsmith-api-key` (`LANGSMITH_API_KEY`, required), `--langsmith-endpoint` (default `https://api.smith.langchain.com`), `--langsmith-project` (default `default`) |
 | demo | none — the bundled in-memory synthetic fixture (see `docket demo`) |
 
 ### Tracker selection (optional; omit to queue drafts locally)

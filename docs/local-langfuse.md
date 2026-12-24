@@ -67,6 +67,11 @@ Add `-v` to wipe the `langfuse-pgdata` volume if you want a clean slate.
 
 ## Notes
 
+- docket asks the server for its version and uses the matching API. The
+  compose file runs Langfuse 2; Langfuse 3, Langfuse 4, and Langfuse Cloud
+  (which runs 4) are supported too. Langfuse 4 can take a few minutes to
+  show new scores, so `--checkpoint` may repeat a trace that was finished
+  moments before.
 - The Phase 6 unit tests verify the adapter against `httpx.MockTransport`
   — no live Langfuse needed for `pytest`.
 - The cross-adapter parity test (`tests/unit/test_adapter_parity.py`)

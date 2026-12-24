@@ -566,7 +566,7 @@ def init(config_out: Path, force: bool) -> None:
 @click.option(
     "--langsmith-project",
     default=None,
-    help="LangSmith project (session) name to filter runs against. "
+    help="LangSmith project to read, by name or ID (default: default). "
     "Overrides LANGSMITH_PROJECT in config.",
 )
 @click.option(
@@ -1530,7 +1530,7 @@ _SHARED_PIPELINE_OPTIONS: list[Any] = [
     click.option(
         "--langsmith-project",
         default=None,
-        help="LangSmith project (session) name to filter runs against. "
+        help="LangSmith project to read, by name or ID (default: default). "
         "Overrides LANGSMITH_PROJECT in config.",
     ),
     click.option(

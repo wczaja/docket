@@ -480,7 +480,7 @@ Each adapter is an MCP server exposing the following tools:
 **Langfuse adapter**
 - Uses Langfuse's public REST API directly via `httpx` (no SDK dependency)
 - Annotations as Langfuse scores with metadata fields for `(run_id, rubric_version, mode_id)`; idempotent via a deterministic client-supplied score id
-- Both Langfuse Cloud and self-hosted supported via environment-driven config
+- Both Langfuse Cloud and self-hosted supported via environment-driven config; the adapter picks the API that matches the server's version
 
 **LangSmith adapter**
 - Uses LangSmith's public REST API directly via `httpx` (no SDK dependency)

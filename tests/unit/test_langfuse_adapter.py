@@ -14,7 +14,7 @@ import httpx
 import pytest
 
 from docket.adapters.trace.langfuse import LangfuseAdapter
-from docket.errors import BackendError
+from docket.errors import BackendError, WindowTooLargeError
 from docket.models.classification import Annotation
 
 
@@ -23,8 +23,17 @@ def _make_adapter(
     *,
     public_key: str | None = "pk-test",  # noqa: S107
     secret_key: str | None = "sk-test",  # noqa: S107
+    version: str = "2.95.0",
 ) -> LangfuseAdapter:
-    transport = httpx.MockTransport(handler)
+    """An adapter for a server of `version`; `handler` gets everything but the
+    version check. Langfuse 4 is covered in test_langfuse_v4.py."""
+
+    def with_health(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/public/health":
+            return httpx.Response(200, json={"status": "OK", "version": version})
+        return handler(request)
+
+    transport = httpx.MockTransport(with_health)
     client = httpx.AsyncClient(transport=transport, base_url="http://langfuse.test")
     return LangfuseAdapter(
         host="http://langfuse.test",
@@ -391,8 +400,10 @@ async def test_mark_trace_processed_writes_sentinel_score() -> None:
 async def test_list_processed_trace_ids_pages_and_filters_by_run_id() -> None:
     call_count = 0
 
-    def handler(_request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         nonlocal call_count
+        # Markers are written after the window, so its end must not filter them.
+        assert "toTimestamp" not in request.url.params
         call_count += 1
         if call_count == 1:
             return httpx.Response(
@@ -403,7 +414,7 @@ async def test_list_processed_trace_ids_pages_and_filters_by_run_id() -> None:
                         {"traceId": "t-2", "metadata": {"run_id": "run-OTHER"}},
                         {"traceId": "t-3", "metadata": {"run_id": "run-abc"}},
                     ]
-                    * 34  # 102 items > _DEFAULT_PAGE_LIMIT(100), forces a 2nd page
+                    * 34  # 102 items > _PAGE_SIZE (100), forces a 2nd page
                 },
             )
         return httpx.Response(200, json={"data": []})
@@ -412,6 +423,7 @@ async def test_list_processed_trace_ids_pages_and_filters_by_run_id() -> None:
     processed = await adapter.list_processed_trace_ids(
         run_id="run-abc",
         since=datetime(2026, 5, 22, tzinfo=UTC),
+        until=datetime(2026, 5, 22, 1, tzinfo=UTC),
     )
     assert processed == {"t-1", "t-3"}
     assert call_count == 2
@@ -642,3 +654,30 @@ async def test_error_response_body_is_redacted() -> None:
     with pytest.raises(BackendError, match=r"\[REDACTED_EMAIL\]") as excinfo:
         await adapter.get_trace("t")
     assert "jane.doe@example.com" not in str(excinfo.value)
+
+
+async def test_too_many_traces_is_an_error_not_a_short_list() -> None:
+    full_page = {"data": [{"id": "t"}] * 100}
+    adapter = _make_adapter(lambda _: httpx.Response(200, json=full_page))
+    with pytest.raises(WindowTooLargeError, match="more than 5000 traces"):
+        await adapter.list_traces(datetime(2026, 5, 22, tzinfo=UTC))
+
+
+@pytest.mark.parametrize("has_root", [True, False])
+async def test_input_and_output_of_the_trace_itself_are_kept(has_root: bool) -> None:
+    """Langfuse 2 and 3 store them on the trace. They used to be dropped, and a
+    trace with nothing else was reported as having no observations."""
+    span = {"id": "root", "type": "SPAN", "startTime": "2026-05-22T00:00:00Z"}
+    trace = {
+        "id": "t-1",
+        "name": "chat",
+        "timestamp": "2026-05-22T00:00:00Z",
+        "input": {"question": "Wo ist München?"},
+        "output": "In Bayern.",
+        "observations": [span] if has_root else [],
+    }
+    decoded = await _make_adapter(lambda _: httpx.Response(200, json=trace)).get_trace("t-1")
+    assert len(decoded.spans) == 1
+    assert decoded.to_trace_like().full_text == (
+        '[input] {"question": "Wo ist München?"}\n[output] In Bayern.'
+    )

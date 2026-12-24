@@ -3,6 +3,7 @@ steer an adapter's credentials to a different resource."""
 
 from collections.abc import Awaitable, Callable
 from typing import Any
+from uuid import UUID
 
 import httpx
 import pytest
@@ -36,6 +37,8 @@ class _Recorder:
         )
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/public/health":  # a Langfuse 3 server
+            return httpx.Response(200, json={"status": "OK", "version": "3.0.0"})
         self.paths.append(request.url.raw_path.decode())
         return httpx.Response(404, json={"message": "not found"})
 
@@ -80,15 +83,18 @@ async def test_jira_accepts_ids_and_keys(issue_id: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("adapter", "prefix"),
+    ("adapter", "path"),
     [
-        (lambda c: LangfuseAdapter("https://lf.test", client=c), "/api/public/traces/"),
-        (lambda c: LangsmithAdapter("https://ls.test", client=c), "/api/v1/runs/"),
+        (lambda c: LangfuseAdapter("https://lf.test", client=c), "/api/public/traces/{}"),
+        (
+            lambda c: LangsmithAdapter("https://ls.test", project=str(UUID(int=1)), client=c),
+            "/api/v2/traces/{}/runs",
+        ),
     ],
     ids=["langfuse", "langsmith"],
 )
 async def test_trace_id_stays_one_path_segment(
-    adapter: Callable[[httpx.AsyncClient], Any], prefix: str
+    adapter: Callable[[httpx.AsyncClient], Any], path: str
 ) -> None:
     recorder = _Recorder()
     async with recorder.client() as client:
@@ -96,7 +102,9 @@ async def test_trace_id_stays_one_path_segment(
             await adapter(client).get_trace("../projects?x=1#y")
         with pytest.raises(BackendError, match="Invalid"):
             await adapter(client).get_trace("..")
-    assert recorder.paths == [prefix + "..%2Fprojects%3Fx%3D1%23y"]
+    assert [p.partition("?")[0] for p in recorder.paths] == [
+        path.format("..%2Fprojects%3Fx%3D1%23y")
+    ]
 
 
 async def test_github_draft_to_a_moved_repo_is_not_reported_as_posted() -> None:

@@ -58,7 +58,7 @@ instrumentation_backend: null     # MCP block for self-instrumentation (reserved
 | | `LANGFUSE_MAX_LIST_PAGES` | no | |
 | langsmith | `LANGSMITH_API_KEY` | yes | |
 | | `LANGSMITH_ENDPOINT` | no | default `https://api.smith.langchain.com` |
-| | `LANGSMITH_PROJECT` | no | project/session filter |
+| | `LANGSMITH_PROJECT` | no | project name or ID to read; default `default` |
 | | `LANGSMITH_MAX_LIST_PAGES` | no | |
 
 ### Tracker `env` keys

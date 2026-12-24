@@ -55,6 +55,30 @@ this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   with the time since added, so it could never succeed; it is now split,
   and later ticks catch up.
 - `docket serve --backend demo` works, as documented.
+- **Langfuse Cloud and Langfuse 4 work.** They removed the endpoints that
+  docket used to read traces and scores, so every run failed. docket now
+  checks the server's version and uses the matching API; self-hosted
+  Langfuse 2 and 3 still work.
+- **LangSmith returns every trace, once.** Paging used a parameter that
+  LangSmith ignores: 350 traces were listed as 100, and a trace of 121
+  runs became 6,001 spans.
+- **LangSmith and Langfuse traces reach the judge complete.** Messages
+  recorded by LangChain, OpenAI and Anthropic response bodies, tool calls,
+  and content blocks were dropped without a warning; a trace from
+  LangChain's own tracer arrived empty. An unknown shape is now passed on
+  as JSON. Trace-level input and output in Langfuse 2 and 3 are read too.
+- `--checkpoint` finds finished traces on LangSmith and Langfuse. It only
+  looked for markers inside the trace window, but they are written later.
+- Annotations on LangSmith send the project ID, which it now requires.
+- A LangSmith or Langfuse window with over 5,000 traces is an error (or is
+  split by `docket serve`), not a short list.
+
+### Changed
+
+- **LangSmith uses its v2 API**, because the v1 endpoints shut down in
+  February 2027. Self-hosted LangSmith needs 0.16 or later. docket reads
+  one project, `default` unless `--langsmith-project` is set; it used to
+  read all of them.
 
 ### Added
 
